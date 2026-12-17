@@ -1,19 +1,21 @@
 //! Pure domain model, Hybrid Logical Clock (HLC), per-field CRDT merge, and
 //! display-ID resolution for tuhdoo v2.
 
+pub mod codec;
+pub mod hlc;
+pub mod merge;
+pub mod model;
+
 /// Schema version written to `meta.json` inside `refs/tuhdoo/data`.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Hidden Git ref storing canonical tuhdoo data per repository.
 pub const DATA_REF: &str = "refs/tuhdoo/data";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constants_match_spec() {
-        assert_eq!(SCHEMA_VERSION, 1);
-        assert_eq!(DATA_REF, "refs/tuhdoo/data");
-    }
-}
+pub use codec::CodecError;
+pub use hlc::{Hlc, HlcClock, Lww, system_now_ms};
+pub use merge::{merge_epic, merge_meta, merge_notes, merge_states, merge_task};
+pub use model::{
+    ActiveAgent, EntityId, Epic, EpicStatus, Meta, Note, Priority, RepoState, Task, TaskStatus,
+    derive_prefix_from_repo_name, format_display_id, normalize_prefix,
+};
