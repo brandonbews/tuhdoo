@@ -964,4 +964,46 @@ kbd {
   .search-input {
     width: 100%;
   }
+  .task-row {
+    height: auto;
+    min-height: 44px;
+    padding: 10px 8px;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 5px;
+  }
+  .task-row + .task-row::before {
+    left: 8px;
+    right: 8px;
+  }
+  .task-row > svg,
+  .task-row > .status-btn {
+    margin-top: 2px;
+  }
+  .task-main {
+    flex: 1 1 calc(100% - 56px);
+    align-items: flex-start;
+  }
+  .task-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .task-right {
+    width: 100%;
+    height: auto;
+    padding-left: 42px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .task-right:not(.has-meta) {
+    display: none;
+  }
+  .task-row:hover .row-actions {
+    display: none;
+  }
+  .task-row:hover .hide-on-hover {
+    display: inline-flex;
+  }
 }

@@ -25,6 +25,12 @@ export function TaskRow({
     return CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.length];
   };
 
+  const hasMeta = Boolean(
+    task.active_agent ||
+      (task.blocked_reason && task.status === "blocked") ||
+      (showEpic && task.epic_title),
+  );
+
   return (
     <div
       className={`task-row ${focused ? "focused" : ""} ${task.status === "done" || task.status === "cancelled" ? "is-done" : ""}`}
@@ -53,7 +59,7 @@ export function TaskRow({
         {showRepo && <span className="repo-tag">{task.repo_id}</span>}
       </div>
 
-      <div className="task-right">
+      <div className={`task-right ${hasMeta ? "has-meta" : ""}`}>
         {task.active_agent && (
           <span className="agent-chip hide-on-hover">@{task.active_agent.name}</span>
         )}
