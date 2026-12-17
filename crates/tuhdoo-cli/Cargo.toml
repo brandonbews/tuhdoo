@@ -1,0 +1,17 @@
+[package]
+name = "tuhdoo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tuhdoo"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+tuhdoo-core.workspace = true
+tuhdoo-server.workspace = true
+
+[lints]
+workspace = true

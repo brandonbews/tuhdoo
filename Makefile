@@ -1,25 +1,29 @@
-.PHONY: build test lint test-go lint-go test-site lint-site
+CARGO ?= $(shell command -v cargo 2>/dev/null || echo $$HOME/.cargo/bin/cargo)
+PNPM ?= pnpm
 
-build:
-	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/tuhdoo ./cmd/tuhdoo
+.PHONY: build build-web build-rust test lint fmt check clean
 
-test: test-go test-site
+build: build-web build-rust
 
-lint: lint-go lint-site
+build-web:
+	$(PNPM) --dir web build
 
-test-go:
-	go test ./...
+build-rust:
+	$(CARGO) build --workspace
 
-lint-go:
-	go vet ./...
+test:
+	$(CARGO) test --workspace
 
-# Site targets need dependencies installed first (cd site && npm ci).
-# The site has no test suite; `npm run build` is its executable correctness
-# check — `astro build` renders every page (a doc missing from docs/ or
-# missing its frontmatter fails it), then check-no-js fails the build if any
-# page ships JavaScript.
-test-site:
-	cd site && npm run build
+lint:
+	$(CARGO) fmt --all -- --check
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(PNPM) --dir web typecheck
 
-lint-site:
-	cd site && npm run lint && npm run typecheck
+fmt:
+	$(CARGO) fmt --all
+
+check: lint test build
+
+clean:
+	$(CARGO) clean
+	rm -rf web/dist

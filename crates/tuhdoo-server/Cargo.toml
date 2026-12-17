@@ -1,0 +1,14 @@
+[package]
+name = "tuhdoo-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tuhdoo-core.workspace = true
+tuhdoo-git.workspace = true
+tuhdoo-store.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
