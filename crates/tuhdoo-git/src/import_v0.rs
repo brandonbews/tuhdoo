@@ -1,5 +1,5 @@
-//! One-time migration importer from tuhdoo v1 (`refs/heads/tuhdoo` event log)
-//! into a v2 `RepoState` (`refs/tuhdoo/data`).
+//! One-time migration importer from tuhdoo v0 (`refs/heads/tuhdoo` event log)
+//! into a v1 `RepoState` (`refs/tuhdoo/data`).
 
 use crate::error::GitError;
 use crate::plumbing::GitRepo;
@@ -9,7 +9,7 @@ use std::str::FromStr;
 use tuhdoo_core::{EntityId, Hlc, Note, Priority, RepoState, Task, TaskStatus};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct V1ImportReport {
+pub struct V0ImportReport {
     pub events_read: usize,
     pub tasks_imported: usize,
     pub notes_imported: usize,
@@ -24,13 +24,13 @@ struct RawEvent {
     data: Value,
 }
 
-/// Replay a tuhdoo v1 event branch (e.g. `refs/heads/tuhdoo` or `origin/tuhdoo`)
-/// directly from Git objects and produce an equivalent v2 `RepoState`.
-pub fn import_v1_branch(
+/// Replay a legacy tuhdoo v0 event branch (e.g. `refs/heads/tuhdoo` or `origin/tuhdoo`)
+/// directly from Git objects and produce an equivalent v1 `RepoState`.
+pub fn import_v0_branch(
     source_repo: &GitRepo,
     source_rev: &str,
     prefix: &str,
-) -> Result<(RepoState, V1ImportReport), GitError> {
+) -> Result<(RepoState, V0ImportReport), GitError> {
     let blobs = source_repo.read_tree_blobs(source_rev)?;
     let mut events = Vec::new();
 
@@ -55,12 +55,12 @@ pub fn import_v1_branch(
         let actor = v
             .get("actor")
             .and_then(Value::as_str)
-            .unwrap_or("v1")
+            .unwrap_or("v0")
             .to_string();
         let machine = v
             .get("machine")
             .and_then(Value::as_str)
-            .unwrap_or("v1-import")
+            .unwrap_or("v0-import")
             .to_string();
         let task_key = v
             .get("task")
@@ -216,7 +216,7 @@ pub fn import_v1_branch(
                         entity_id,
                         ev.actor.clone(),
                         true,
-                        format!("[v1 run: {outcome}] {summary}"),
+                        format!("[v0 run: {outcome}] {summary}"),
                         wall_ms,
                     ));
                     notes_imported += 1;
@@ -243,7 +243,7 @@ pub fn import_v1_branch(
         }
     }
 
-    let report = V1ImportReport {
+    let report = V0ImportReport {
         events_read: events.len(),
         tasks_imported: state.tasks.len(),
         notes_imported,

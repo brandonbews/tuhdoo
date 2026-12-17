@@ -18,8 +18,8 @@ use tuhdoo_core::{
     merge_states, system_now_ms,
 };
 use tuhdoo_git::{
-    BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, V1ImportReport, ensure_ledger_mirror,
-    import_v1_branch, sync_once,
+    BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, V0ImportReport, ensure_ledger_mirror,
+    import_v0_branch, sync_once,
 };
 
 /// Live change event broadcast to SSE subscribers (Web UI tabs / Tailscale clients).
@@ -303,15 +303,15 @@ impl Store {
         }
     }
 
-    /// Non-destructively import tasks and notes from a tuhdoo v1 branch
-    /// (`refs/heads/tuhdoo` or `origin/tuhdoo`) into a repo's v2 `refs/tuhdoo/data`.
-    pub fn import_v1(
+    /// Non-destructively import tasks and notes from a legacy tuhdoo v0 branch
+    /// (`refs/heads/tuhdoo` or `origin/tuhdoo`) into a repo's `refs/tuhdoo/data`.
+    pub fn import_v0(
         &self,
         repo_arg: &str,
         source_path: Option<&Path>,
         source_rev: &str,
         dry_run: bool,
-    ) -> Result<V1ImportReport, StoreError> {
+    ) -> Result<V0ImportReport, StoreError> {
         let repo_id = self.resolve_repo_id(repo_arg)?;
         self.ensure_loaded(&repo_id)?;
 
@@ -330,7 +330,7 @@ impl Store {
             (src, entry.prefix.clone())
         };
 
-        let (imported_state, report) = import_v1_branch(&source_repo, source_rev, &prefix)?;
+        let (imported_state, report) = import_v0_branch(&source_repo, source_rev, &prefix)?;
         if dry_run || report.tasks_imported == 0 {
             return Ok(report);
         }
@@ -347,7 +347,7 @@ impl Store {
                 &merged,
                 &parents,
                 &format!(
-                    "tuhdoo: import {} tasks from v1 ({source_rev})",
+                    "tuhdoo: import {} tasks from v0 ({source_rev})",
                     report.tasks_imported
                 ),
             )?;

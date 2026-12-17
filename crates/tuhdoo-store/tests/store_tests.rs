@@ -316,7 +316,7 @@ async fn auto_fetch_on_first_attach_pulls_existing_remote_backlog() {
 }
 
 #[test]
-fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
+fn v0_import_replays_events_maps_statuses_and_is_idempotent() {
     let tmp = TempDir::new().unwrap();
     let repo_dir = tmp.path().join("legacy-repo");
     init_git_repo(&repo_dir);
@@ -429,7 +429,7 @@ fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
 
     // Dry run reports counts without modifying v2 state
     let dry = store
-        .import_v1(&repo_id, None, "refs/heads/tuhdoo", true)
+        .import_v0(&repo_id, None, "refs/heads/tuhdoo", true)
         .unwrap();
     assert_eq!(dry.events_read, 5);
     assert_eq!(dry.tasks_imported, 2);
@@ -446,7 +446,7 @@ fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
 
     // Real import writes into refs/tuhdoo/data
     let report = store
-        .import_v1(&repo_id, None, "refs/heads/tuhdoo", false)
+        .import_v0(&repo_id, None, "refs/heads/tuhdoo", false)
         .unwrap();
     assert_eq!(report.tasks_imported, 2);
 
@@ -462,7 +462,7 @@ fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
     assert!(
         t1.notes
             .iter()
-            .any(|n| n.body.contains("[v1 run: completed] All v1 tests green"))
+            .any(|n| n.body.contains("[v0 run: completed] All v1 tests green"))
     );
 
     let t2 = store
@@ -478,7 +478,7 @@ fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
 
     // Running import a second time is idempotent (no duplicate tasks or notes)
     store
-        .import_v1(&repo_id, None, "refs/heads/tuhdoo", false)
+        .import_v0(&repo_id, None, "refs/heads/tuhdoo", false)
         .unwrap();
     let all_tasks = store
         .list_tasks(&TaskFilter {

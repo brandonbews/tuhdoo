@@ -21,7 +21,7 @@ tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime depende
 | `tuhdoo repo map <ledger-remote>` | Redirect the current repo's `refs/tuhdoo/data` to a separate private Git remote. |
 | `tuhdoo repo unmap` | Remove a private-ledger redirect and revert to the repo's own `refs/tuhdoo/data`. |
 | `tuhdoo repo sync` | Force an immediate fetch/merge/push of `refs/tuhdoo/data`. |
-| `tuhdoo import-v1 [--source <path>] [--ref refs/heads/tuhdoo] [--dry-run]` | Non-destructively migrate tasks, dependencies, and notes from a tuhdoo v1 `tuhdoo` event branch into `refs/tuhdoo/data`. |
+| `tuhdoo import-v0 [--source <path>] [--ref refs/heads/tuhdoo] [--dry-run]` | Non-destructively migrate tasks, dependencies, and notes from a legacy tuhdoo v0 `tuhdoo` event branch into `refs/tuhdoo/data`. |
 | `tuhdoo mcp [--url ...] [--repo ...]` | Lightweight stdio-to-HTTP MCP proxy for agent harnesses without native Streamable HTTP support. |
 | `tuhdoo info` | Print version, schema version, ref name, and config/cache/mirror paths. |
 

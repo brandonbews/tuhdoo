@@ -79,15 +79,15 @@ enum Commands {
         action: RepoAction,
     },
 
-    /// Import tasks and notes from a legacy tuhdoo v1 branch (`refs/heads/tuhdoo`)
-    ImportV1 {
-        /// Source Git ref carrying v1 events (e.g. refs/heads/tuhdoo or origin/tuhdoo)
+    /// Import tasks and notes from a legacy tuhdoo v0 branch (`refs/heads/tuhdoo`)
+    ImportV0 {
+        /// Source Git ref carrying v0 events (e.g. refs/heads/tuhdoo or origin/tuhdoo)
         #[arg(long = "ref", default_value = "refs/heads/tuhdoo")]
         source_ref: String,
-        /// Optional separate Git repo path to read the v1 branch from (e.g. internal-docs)
+        /// Optional separate Git repo path to read the v0 branch from (e.g. internal-docs)
         #[arg(long)]
         source: Option<PathBuf>,
-        /// Target v2 repository path or slug (defaults to current working directory)
+        /// Target repository path or slug (defaults to current working directory)
         #[arg(long)]
         repo: Option<String>,
         /// Preview import counts without writing to refs/tuhdoo/data
@@ -355,7 +355,7 @@ async fn run(cli: Cli) -> Result<(), String> {
 
         Commands::Repo { action } => handle_repo_command(paths, action).await,
 
-        Commands::ImportV1 {
+        Commands::ImportV0 {
             source_ref,
             source,
             repo,
@@ -364,7 +364,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let repo_arg = resolve_repo_arg(repo)?;
             let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
             let report = store
-                .import_v1(&repo_arg, source.as_deref(), &source_ref, dry_run)
+                .import_v0(&repo_arg, source.as_deref(), &source_ref, dry_run)
                 .map_err(|e| e.to_string())?;
             if dry_run {
                 println!(
@@ -373,7 +373,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 );
             } else {
                 println!(
-                    "Imported {} tasks and {} notes from {} ({} v1 events)",
+                    "Imported {} tasks and {} notes from {} ({} v0 events)",
                     report.tasks_imported, report.notes_imported, source_ref, report.events_read
                 );
                 println!(
