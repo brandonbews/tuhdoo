@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 tuhdoo-core.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

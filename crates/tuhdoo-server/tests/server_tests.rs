@@ -480,3 +480,49 @@ async fn bearer_auth_enforced_only_when_configured() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn runtime_auth_token_override_and_remote_attach_in_hosted_mode() {
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("hosted-api-origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["init", "--bare", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    store.set_runtime_auth_token(Some("hosted-secret".into()));
+    let app = build_router(store);
+
+    // Unauthenticated API & MCP are rejected
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/repos", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Authenticated remote-URL attach works over REST
+    let remote_url = format!("file://{}", origin.display());
+    let (status, repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": remote_url })),
+        Some("hosted-secret"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(repo["ledger_remote"], remote_url);
+}

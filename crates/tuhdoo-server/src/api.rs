@@ -7,7 +7,6 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::convert::Infallible;
-use std::path::PathBuf;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -49,7 +48,7 @@ pub async fn attach_repo(
     State(store): State<Store>,
     Json(body): Json<AttachRepoBody>,
 ) -> Result<Json<RepoView>, ApiError> {
-    let view = store.ensure_repo_by_path(&PathBuf::from(body.path))?;
+    let view = store.ensure_repo_by_path_or_remote(&body.path)?;
     Ok(Json(view))
 }
 

@@ -4,7 +4,7 @@
 use crate::cache::{
     CacheDb, EpicDetail, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView,
 };
-use crate::config::{DaemonConfig, RepoEntry, StorePaths};
+use crate::config::{DaemonConfig, RepoEntry, StorePaths, is_remote_url};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,10 +15,11 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tuhdoo_core::{
     ActiveAgent, EntityId, Epic, EpicStatus, HlcClock, Note, Priority, RepoState, Task, TaskStatus,
-    system_now_ms,
+    merge_states, system_now_ms,
 };
 use tuhdoo_git::{
-    BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, ensure_ledger_mirror, sync_once,
+    BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, V1ImportReport, ensure_ledger_mirror,
+    import_v1_branch, sync_once,
 };
 
 /// Live change event broadcast to SSE subscribers (Web UI tabs / Tailscale clients).
@@ -106,6 +107,7 @@ struct LoadedRepo {
 struct StoreInner {
     paths: StorePaths,
     config: DaemonConfig,
+    runtime_auth_token: Option<String>,
     cache: CacheDb,
     clock: HlcClock,
     loaded: HashMap<String, LoadedRepo>,
@@ -130,6 +132,7 @@ impl Store {
             inner: Arc::new(Mutex::new(StoreInner {
                 paths,
                 config,
+                runtime_auth_token: None,
                 cache,
                 clock,
                 loaded: HashMap::new(),
@@ -154,6 +157,7 @@ impl Store {
             inner: Arc::new(Mutex::new(StoreInner {
                 paths,
                 config,
+                runtime_auth_token: None,
                 cache,
                 clock,
                 loaded: HashMap::new(),
@@ -221,6 +225,23 @@ impl Store {
         self.inner.lock().unwrap().config.clone()
     }
 
+    /// Override the bearer auth token in memory (used by `--hosted` / `TUHDOO_AUTH_TOKEN`).
+    pub fn set_runtime_auth_token(&self, token: Option<String>) {
+        let mut g = self.inner.lock().unwrap();
+        g.runtime_auth_token = token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+
+    /// Effective bearer token (runtime override takes precedence over `config.toml`).
+    pub fn effective_auth_token(&self) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        g.runtime_auth_token
+            .clone()
+            .or_else(|| g.config.auth_token.clone())
+            .filter(|s| !s.trim().is_empty())
+    }
+
     fn preload_registered_repos(&self) {
         let ids: Vec<String> = {
             let g = self.inner.lock().unwrap();
@@ -251,8 +272,101 @@ impl Store {
         self.get_repo_view(&entry.id)
     }
 
-    /// Resolve a repo identifier (id, name, or filesystem path), auto-attaching
-    /// valid local git paths on first touch.
+    /// Register a remote Git URL directly via a lightweight bare mirror (ideal for hosted mode).
+    pub fn ensure_repo_by_remote(&self, remote_url: &str) -> Result<RepoView, StoreError> {
+        let url = remote_url.trim();
+        let mirror_path = {
+            let g = self.inner.lock().unwrap();
+            let mirror = ensure_ledger_mirror(&g.paths.mirrors_dir, url)?;
+            mirror.path().to_path_buf()
+        };
+        let entry = {
+            let mut g = self.inner.lock().unwrap();
+            let entry = g.config.register_remote(url, mirror_path);
+            g.config.save(&g.paths.config_path)?;
+            entry
+        };
+        self.reload_repo_from_git(&entry.id)?;
+        self.try_initial_remote_fetch(&entry.id);
+        let _ = self.events.send(StoreEvent::RepoUpdated {
+            repo_id: entry.id.clone(),
+        });
+        self.get_repo_view(&entry.id)
+    }
+
+    /// Attach either a local Git repository path or a remote Git URL.
+    pub fn ensure_repo_by_path_or_remote(&self, raw: &str) -> Result<RepoView, StoreError> {
+        if is_remote_url(raw) {
+            self.ensure_repo_by_remote(raw)
+        } else {
+            self.ensure_repo_by_path(Path::new(raw))
+        }
+    }
+
+    /// Non-destructively import tasks and notes from a tuhdoo v1 branch
+    /// (`refs/heads/tuhdoo` or `origin/tuhdoo`) into a repo's v2 `refs/tuhdoo/data`.
+    pub fn import_v1(
+        &self,
+        repo_arg: &str,
+        source_path: Option<&Path>,
+        source_rev: &str,
+        dry_run: bool,
+    ) -> Result<V1ImportReport, StoreError> {
+        let repo_id = self.resolve_repo_id(repo_arg)?;
+        self.ensure_loaded(&repo_id)?;
+
+        let (source_repo, prefix) = {
+            let g = self.inner.lock().unwrap();
+            let entry = g
+                .config
+                .repos
+                .iter()
+                .find(|r| r.id == repo_id)
+                .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
+            let src = match source_path {
+                Some(p) => GitRepo::discover(p)?,
+                None => GitRepo::discover(&entry.local_path)?,
+            };
+            (src, entry.prefix.clone())
+        };
+
+        let (imported_state, report) = import_v1_branch(&source_repo, source_rev, &prefix)?;
+        if dry_run || report.tasks_imported == 0 {
+            return Ok(report);
+        }
+
+        let git_repo = {
+            let mut g = self.inner.lock().unwrap();
+            let loaded = g
+                .loaded
+                .get_mut(&repo_id)
+                .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
+            let merged = merge_states(None, &loaded.state, &imported_state);
+            let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
+            let new_oid = loaded.git_repo.write_state(
+                &merged,
+                &parents,
+                &format!(
+                    "tuhdoo: import {} tasks from v1 ({source_rev})",
+                    report.tasks_imported
+                ),
+            )?;
+            loaded.head_oid = Some(new_oid.clone());
+            loaded.state = merged.clone();
+            let git_repo = loaded.git_repo.clone();
+            g.cache.rebuild_repo(&repo_id, Some(&new_oid), &merged)?;
+            git_repo
+        };
+
+        if let Some(syncer) = &self.syncer {
+            syncer.mark_dirty(repo_id.clone(), git_repo);
+        }
+        let _ = self.events.send(StoreEvent::RepoUpdated { repo_id });
+        Ok(report)
+    }
+
+    /// Resolve a repo identifier (id, name, remote URL, or filesystem path),
+    /// auto-attaching valid local git paths or remote URLs on first touch.
     pub fn resolve_repo_id(&self, repo_arg: &str) -> Result<String, StoreError> {
         let trimmed = repo_arg.trim();
         if trimmed.is_empty() {
@@ -265,6 +379,10 @@ impl Store {
             if let Some(found) = g.config.find_repo(trimmed) {
                 return Ok(found.id.clone());
             }
+        }
+        if is_remote_url(trimmed) {
+            let view = self.ensure_repo_by_remote(trimmed)?;
+            return Ok(view.id);
         }
         let path = Path::new(trimmed);
         if path.exists() {

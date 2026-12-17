@@ -2,11 +2,13 @@
 //! bare mirrors, and background push/fetch synchronization.
 
 pub mod error;
+pub mod import_v1;
 pub mod mirror;
 pub mod plumbing;
 pub mod sync;
 
 pub use error::GitError;
+pub use import_v1::{V1ImportReport, import_v1_branch};
 pub use mirror::{ensure_ledger_mirror, mirror_dir_for_remote};
 pub use plumbing::{GitRepo, PushOutcome, REMOTE_TRACKING_REF};
 pub use sync::{BackgroundSyncer, SyncEvent, SyncOutcome, SyncOutcomeKind, sync_once};

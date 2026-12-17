@@ -314,3 +314,281 @@ async fn auto_fetch_on_first_attach_pulls_existing_remote_backlog() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].title, "Existing remote task");
 }
+
+#[test]
+fn v1_import_replays_events_maps_statuses_and_is_idempotent() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("legacy-repo");
+    init_git_repo(&repo_dir);
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@local")
+            .env("GIT_COMMITTER_NAME", "tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@local")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // Build an orphan `tuhdoo` v1 event branch with realistic v1 JSON events
+    git(&["checkout", "--orphan", "tuhdoo", "--quiet"]);
+    git(&["rm", "-rf", "--quiet", "."]);
+    let ev_dir = repo_dir.join("events/2026/01/01");
+    std::fs::create_dir_all(&ev_dir).unwrap();
+
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAV.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "type": "task.created",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": {
+    "title": "Build core engine",
+    "description": "Original v1 spec",
+    "status": "open",
+    "priority": 1
+  }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAW.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+  "type": "task.created",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAW",
+  "data": {
+    "title": "Ship release",
+    "status": "held",
+    "priority": 2,
+    "depends_on": ["t-01ARZ3NDEKTSV4RRFFQ69G5FAV"]
+  }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAX.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+  "type": "task.updated",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": {
+    "status": "done",
+    "priority": 0
+  }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAY.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+  "type": "note.added",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": { "text": "Migrated from v1" }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAZ.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+  "type": "run.finished",
+  "actor": "agent/claude",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": { "outcome": "completed", "summary": "All v1 tests green" }
+}"#,
+    )
+    .unwrap();
+
+    git(&["add", "events"]);
+    git(&["commit", "-m", "v1 events", "--quiet"]);
+    git(&["checkout", "main", "--quiet"]);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    // Dry run reports counts without modifying v2 state
+    let dry = store
+        .import_v1(&repo_id, None, "refs/heads/tuhdoo", true)
+        .unwrap();
+    assert_eq!(dry.events_read, 5);
+    assert_eq!(dry.tasks_imported, 2);
+    assert_eq!(dry.notes_imported, 2);
+    assert!(
+        store
+            .list_tasks(&TaskFilter {
+                repo_id: Some(repo_id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+
+    // Real import writes into refs/tuhdoo/data
+    let report = store
+        .import_v1(&repo_id, None, "refs/heads/tuhdoo", false)
+        .unwrap();
+    assert_eq!(report.tasks_imported, 2);
+
+    let t1 = store
+        .get_task(Some(&repo_id), "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        .unwrap()
+        .unwrap();
+    assert_eq!(t1.task.title, "Build core engine");
+    assert_eq!(t1.task.status, TaskStatus::Done);
+    assert_eq!(t1.task.priority, Some(Priority::Urgent));
+    assert_eq!(t1.notes.len(), 2);
+    assert!(t1.notes.iter().any(|n| n.body == "Migrated from v1"));
+    assert!(
+        t1.notes
+            .iter()
+            .any(|n| n.body.contains("[v1 run: completed] All v1 tests green"))
+    );
+
+    let t2 = store
+        .get_task(Some(&repo_id), "01ARZ3NDEKTSV4RRFFQ69G5FAW")
+        .unwrap()
+        .unwrap();
+    assert_eq!(t2.task.status, TaskStatus::OnHold);
+    assert_eq!(t2.task.priority, Some(Priority::Medium));
+    assert_eq!(
+        t2.task.blocked_by,
+        vec!["01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string()]
+    );
+
+    // Running import a second time is idempotent (no duplicate tasks or notes)
+    store
+        .import_v1(&repo_id, None, "refs/heads/tuhdoo", false)
+        .unwrap();
+    let all_tasks = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(all_tasks.len(), 2);
+    let t1_again = store
+        .get_task(Some(&repo_id), "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        .unwrap()
+        .unwrap();
+    assert_eq!(t1_again.notes.len(), 2);
+}
+
+#[tokio::test]
+async fn hosted_remote_url_attach_pulls_and_syncs_bare_mirror() {
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("hosted-origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["init", "--bare", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Seed remote origin with one task from a local checkout
+    let seed_clone = tmp.path().join("seed-clone");
+    init_git_repo(&seed_clone);
+    for args in [
+        vec!["remote", "add", "origin", origin.to_str().unwrap()],
+        vec!["push", "-u", "origin", "main", "--quiet"],
+    ] {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&seed_clone)
+                .args(&args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let local_store =
+        Store::open_offline(StorePaths::in_dir(&tmp.path().join("local-daemon"))).unwrap();
+    let local_id = local_store
+        .resolve_repo_id(seed_clone.to_str().unwrap())
+        .unwrap();
+    local_store
+        .create_task(
+            &local_id,
+            CreateTaskInput {
+                title: "Seeded from laptop".into(),
+                status: Some(TaskStatus::Ready),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    local_store.sync_repo(&local_id).await.unwrap();
+
+    // Hosted daemon attaches strictly by `file://` remote URL (zero local source checkout)
+    let remote_url = format!("file://{}", origin.display());
+    let hosted_store =
+        Store::open_offline(StorePaths::in_dir(&tmp.path().join("hosted-daemon"))).unwrap();
+    let hosted_repo = hosted_store
+        .ensure_repo_by_path_or_remote(&remote_url)
+        .unwrap();
+    assert_eq!(
+        hosted_repo.ledger_remote.as_deref(),
+        Some(remote_url.as_str())
+    );
+
+    let pulled = hosted_store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(hosted_repo.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(pulled.len(), 1);
+    assert_eq!(pulled[0].title, "Seeded from laptop");
+
+    // Hosted daemon writes a new task and pushes back to origin
+    hosted_store
+        .create_task(
+            &hosted_repo.id,
+            CreateTaskInput {
+                title: "Created on hosted daemon".into(),
+                status: Some(TaskStatus::Inbox),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    hosted_store.sync_repo(&hosted_repo.id).await.unwrap();
+
+    // Local checkout pulls the hosted task
+    local_store.sync_repo(&local_id).await.unwrap();
+    let local_tasks = local_store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(local_id),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(local_tasks.len(), 2);
+    assert!(
+        local_tasks
+            .iter()
+            .any(|t| t.title == "Created on hosted daemon")
+    );
+}

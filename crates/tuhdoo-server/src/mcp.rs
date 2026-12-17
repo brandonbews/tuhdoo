@@ -7,7 +7,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
 use tuhdoo_core::{ActiveAgent, EpicStatus, Priority, TaskStatus, system_now_ms};
 use tuhdoo_store::{
     CreateTaskInput, Store, StoreError, TaskFilter, UpdateTaskInput, UpsertEpicInput,
@@ -490,7 +489,7 @@ async fn dispatch_tool(
                         .ok_or_else(|| {
                             StoreError::InvalidInput("`repo` path is required for attach".into())
                         })?;
-                    let view = store.ensure_repo_by_path(Path::new(raw))?;
+                    let view = store.ensure_repo_by_path_or_remote(raw)?;
                     Ok(serde_json::to_value(view)?)
                 }
                 "map_ledger" => {

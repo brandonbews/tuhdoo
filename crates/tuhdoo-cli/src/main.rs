@@ -25,9 +25,15 @@ struct Cli {
 enum Commands {
     /// Run the single user-level tuhdoo daemon (Web UI + REST/SSE + Streamable HTTP MCP)
     Serve {
-        /// Bind address (overrides config.toml bind)
+        /// Bind address (defaults to config.toml bind, or 0.0.0.0:$PORT in --hosted mode)
         #[arg(long)]
         bind: Option<String>,
+        /// Hosted server mode: binds 0.0.0.0, requires bearer auth, skips local CWD auto-attach
+        #[arg(long)]
+        hosted: bool,
+        /// Bearer auth token (or set TUHDOO_AUTH_TOKEN env var / config.toml auth_token)
+        #[arg(long, env = "TUHDOO_AUTH_TOKEN")]
+        token: Option<String>,
     },
 
     /// Manage the OS background service (launchd on macOS, systemd --user on Linux)
@@ -73,6 +79,22 @@ enum Commands {
         action: RepoAction,
     },
 
+    /// Import tasks and notes from a legacy tuhdoo v1 branch (`refs/heads/tuhdoo`)
+    ImportV1 {
+        /// Source Git ref carrying v1 events (e.g. refs/heads/tuhdoo or origin/tuhdoo)
+        #[arg(long = "ref", default_value = "refs/heads/tuhdoo")]
+        source_ref: String,
+        /// Optional separate Git repo path to read the v1 branch from (e.g. internal-docs)
+        #[arg(long)]
+        source: Option<PathBuf>,
+        /// Target v2 repository path or slug (defaults to current working directory)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Preview import counts without writing to refs/tuhdoo/data
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Stdio-to-HTTP MCP proxy for harnesses that do not yet support Streamable HTTP
     Mcp {
         /// MCP endpoint URL (defaults to http://<config.bind>/mcp)
@@ -103,7 +125,11 @@ enum ServiceAction {
 #[derive(Subcommand)]
 enum RepoAction {
     /// List all registered repositories
-    List,
+    List {
+        /// Daemon base URL (falls back to local config if daemon is stopped)
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Map a repository to a separate private ledger remote (zero committed repo files)
     Map {
         /// Private Git remote URL (e.g. https://github.com/you/private-ledger.git)
@@ -111,18 +137,27 @@ enum RepoAction {
         /// Target repository path or slug (defaults to current directory)
         #[arg(long)]
         repo: Option<String>,
+        /// Daemon base URL (falls back to local config if daemon is stopped)
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Remove a repository's private ledger redirect (revert to its own refs/tuhdoo/data)
     Unmap {
         /// Target repository path or slug (defaults to current directory)
         #[arg(long)]
         repo: Option<String>,
+        /// Daemon base URL (falls back to local config if daemon is stopped)
+        #[arg(long)]
+        url: Option<String>,
     },
     /// Force an immediate sync of refs/tuhdoo/data with remote
     Sync {
         /// Target repository path or slug (defaults to current directory)
         #[arg(long)]
         repo: Option<String>,
+        /// Daemon base URL (falls back to local sync if daemon is stopped)
+        #[arg(long)]
+        url: Option<String>,
     },
 }
 
@@ -142,7 +177,11 @@ async fn run(cli: Cli) -> Result<(), String> {
     let paths = StorePaths::default_system();
 
     match cli.command {
-        Commands::Serve { bind } => {
+        Commands::Serve {
+            bind,
+            hosted,
+            token,
+        } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -150,13 +189,39 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .init();
 
             let store = Store::open_with_syncer(paths).map_err(|e| e.to_string())?;
-            if let Ok(cwd) = std::env::current_dir() {
+            if token.is_some() {
+                store.set_runtime_auth_token(token);
+            }
+
+            if hosted && store.effective_auth_token().is_none() {
+                return Err(
+                    "--hosted mode requires a bearer token (pass --token, set TUHDOO_AUTH_TOKEN, or set auth_token in config.toml)"
+                        .into(),
+                );
+            }
+
+            if !hosted && let Ok(cwd) = std::env::current_dir() {
                 let _ = store.ensure_repo_by_path(&cwd);
             }
-            let bind_addr = bind.unwrap_or_else(|| store.config_snapshot().bind);
-            println!("tuhdoo daemon running:");
+
+            let bind_addr = bind.unwrap_or_else(|| {
+                if hosted {
+                    let port = std::env::var("PORT").unwrap_or_else(|_| "7420".to_string());
+                    format!("0.0.0.0:{port}")
+                } else {
+                    store.config_snapshot().bind
+                }
+            });
+
+            println!(
+                "tuhdoo daemon running ({}):",
+                if hosted { "hosted" } else { "local" }
+            );
             println!("  Web UI:  http://{bind_addr}");
             println!("  MCP URL: http://{bind_addr}/mcp");
+            if store.effective_auth_token().is_some() {
+                println!("  Auth:    bearer token enabled");
+            }
             tuhdoo_server::serve(store, &bind_addr)
                 .await
                 .map_err(|e| e.to_string())
@@ -172,7 +237,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
             let base_url =
                 url.unwrap_or_else(|| format!("http://{}", store.config_snapshot().bind));
-            let token = store.config_snapshot().auth_token;
+            let token = store.effective_auth_token();
 
             if let Ok(cwd) = std::env::current_dir() {
                 let client = Client::new();
@@ -219,13 +284,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
             let cfg = store.config_snapshot();
             let base_url = url.unwrap_or_else(|| format!("http://{}", cfg.bind));
+            let token = env_or_config_token(cfg.auth_token);
 
             // Try talking to the running daemon first so open browser tabs update live via SSE.
             let client = Client::new();
             let resolved_epic = resolve_epic_via_http(
                 &client,
                 &base_url,
-                cfg.auth_token.as_deref(),
+                token.as_deref(),
                 &repo_arg,
                 epic.as_deref(),
             )
@@ -241,7 +307,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     "priority": prio,
                     "epic_id": resolved_epic,
                 }));
-            if let Some(ref tok) = cfg.auth_token {
+            if let Some(ref tok) = token {
                 req = req.bearer_auth(tok);
             }
 
@@ -287,58 +353,34 @@ async fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
 
-        Commands::Repo { action } => {
+        Commands::Repo { action } => handle_repo_command(paths, action).await,
+
+        Commands::ImportV1 {
+            source_ref,
+            source,
+            repo,
+            dry_run,
+        } => {
+            let repo_arg = resolve_repo_arg(repo)?;
             let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
-            match action {
-                RepoAction::List => {
-                    let repos = store.list_repos().map_err(|e| e.to_string())?;
-                    if repos.is_empty() {
-                        println!("No repositories registered yet.");
-                        return Ok(());
-                    }
-                    for r in repos {
-                        let ledger = r
-                            .ledger_remote
-                            .as_deref()
-                            .map(|u| format!(" -> ledger: {u}"))
-                            .unwrap_or_default();
-                        println!("{} [{}] ({}){}", r.id, r.prefix, r.local_path, ledger);
-                    }
-                    Ok(())
-                }
-                RepoAction::Map {
-                    ledger_remote,
-                    repo,
-                } => {
-                    let repo_arg = resolve_repo_arg(repo)?;
-                    let view = store
-                        .set_ledger_mapping(&repo_arg, Some(ledger_remote))
-                        .map_err(|e| e.to_string())?;
-                    println!(
-                        "Mapped {} -> {}",
-                        view.id,
-                        view.ledger_remote.as_deref().unwrap_or("")
-                    );
-                    Ok(())
-                }
-                RepoAction::Unmap { repo } => {
-                    let repo_arg = resolve_repo_arg(repo)?;
-                    let view = store
-                        .set_ledger_mapping(&repo_arg, None)
-                        .map_err(|e| e.to_string())?;
-                    println!("Unmapped private ledger for {}", view.id);
-                    Ok(())
-                }
-                RepoAction::Sync { repo } => {
-                    let repo_arg = resolve_repo_arg(repo)?;
-                    let outcome = store
-                        .sync_repo(&repo_arg)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    println!("Sync {repo_arg}: {:?}", outcome);
-                    Ok(())
-                }
+            let report = store
+                .import_v1(&repo_arg, source.as_deref(), &source_ref, dry_run)
+                .map_err(|e| e.to_string())?;
+            if dry_run {
+                println!(
+                    "Dry run ({source_ref}): {} events -> {} tasks, {} notes (no changes written)",
+                    report.events_read, report.tasks_imported, report.notes_imported
+                );
+            } else {
+                println!(
+                    "Imported {} tasks and {} notes from {} ({} v1 events)",
+                    report.tasks_imported, report.notes_imported, source_ref, report.events_read
+                );
+                println!(
+                    "Run `tuhdoo repo sync` (or let the daemon push) to sync refs/tuhdoo/data."
+                );
             }
+            Ok(())
         }
 
         Commands::Mcp { url, repo } => {
@@ -350,7 +392,8 @@ async fn run(cli: Cli) -> Result<(), String> {
                     .ok()
                     .map(|p| p.display().to_string())
             });
-            mcp_proxy::run_stdio_proxy(&endpoint, default_repo, cfg.auth_token).await
+            mcp_proxy::run_stdio_proxy(&endpoint, default_repo, env_or_config_token(cfg.auth_token))
+                .await
         }
 
         Commands::Info => {
@@ -366,6 +409,223 @@ async fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+async fn handle_repo_command(paths: StorePaths, action: RepoAction) -> Result<(), String> {
+    let cfg = tuhdoo_store::DaemonConfig::load_or_create(&paths.config_path)
+        .map_err(|e| e.to_string())?;
+    let token = env_or_config_token(cfg.auth_token);
+    let client = Client::new();
+
+    match action {
+        RepoAction::List { url } => {
+            let base_url = url.unwrap_or_else(|| format!("http://{}", cfg.bind));
+            let mut req = client.get(format!("{base_url}/api/v1/repos"));
+            if let Some(ref tok) = token {
+                req = req.bearer_auth(tok);
+            }
+            if let Ok(resp) = req.send().await
+                && resp.status().is_success()
+                && let Ok(repos) = resp.json::<Vec<Value>>().await
+            {
+                if repos.is_empty() {
+                    println!("No repositories registered yet.");
+                    return Ok(());
+                }
+                for r in repos {
+                    let ledger = r["ledger_remote"]
+                        .as_str()
+                        .map(|u| format!(" -> ledger: {u}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{} [{}] ({}){}",
+                        r["id"].as_str().unwrap_or("?"),
+                        r["prefix"].as_str().unwrap_or("?"),
+                        r["local_path"].as_str().unwrap_or(""),
+                        ledger
+                    );
+                }
+                return Ok(());
+            }
+
+            let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
+            let repos = store.list_repos().map_err(|e| e.to_string())?;
+            if repos.is_empty() {
+                println!("No repositories registered yet.");
+                return Ok(());
+            }
+            for r in repos {
+                let ledger = r
+                    .ledger_remote
+                    .as_deref()
+                    .map(|u| format!(" -> ledger: {u}"))
+                    .unwrap_or_default();
+                println!("{} [{}] ({}){}", r.id, r.prefix, r.local_path, ledger);
+            }
+            Ok(())
+        }
+
+        RepoAction::Map {
+            ledger_remote,
+            repo,
+            url,
+        } => {
+            let repo_arg = resolve_repo_arg(repo)?;
+            let base_url = url.unwrap_or_else(|| format!("http://{}", cfg.bind));
+            if let Some(id) =
+                resolve_or_attach_via_http(&client, &base_url, token.as_deref(), &repo_arg).await
+            {
+                let mut req = client
+                    .patch(format!("{base_url}/api/v1/repos/{id}"))
+                    .json(&json!({ "ledger_remote": ledger_remote }));
+                if let Some(ref tok) = token {
+                    req = req.bearer_auth(tok);
+                }
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        let view: Value = resp.json().await.map_err(|e| e.to_string())?;
+                        println!(
+                            "Mapped {} -> {} (live daemon updated)",
+                            view["id"].as_str().unwrap_or(&id),
+                            view["ledger_remote"].as_str().unwrap_or("")
+                        );
+                        return Ok(());
+                    }
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("daemon returned error: {body}"));
+                }
+            }
+
+            let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
+            let view = store
+                .set_ledger_mapping(&repo_arg, Some(ledger_remote))
+                .map_err(|e| e.to_string())?;
+            println!(
+                "Mapped {} -> {} (local; daemon not running)",
+                view.id,
+                view.ledger_remote.as_deref().unwrap_or("")
+            );
+            Ok(())
+        }
+
+        RepoAction::Unmap { repo, url } => {
+            let repo_arg = resolve_repo_arg(repo)?;
+            let base_url = url.unwrap_or_else(|| format!("http://{}", cfg.bind));
+            if let Some(id) =
+                resolve_or_attach_via_http(&client, &base_url, token.as_deref(), &repo_arg).await
+            {
+                let mut req = client
+                    .patch(format!("{base_url}/api/v1/repos/{id}"))
+                    .json(&json!({ "ledger_remote": null }));
+                if let Some(ref tok) = token {
+                    req = req.bearer_auth(tok);
+                }
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        println!("Unmapped private ledger for {id} (live daemon updated)");
+                        return Ok(());
+                    }
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("daemon returned error: {body}"));
+                }
+            }
+
+            let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
+            let view = store
+                .set_ledger_mapping(&repo_arg, None)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "Unmapped private ledger for {} (local; daemon not running)",
+                view.id
+            );
+            Ok(())
+        }
+
+        RepoAction::Sync { repo, url } => {
+            let repo_arg = resolve_repo_arg(repo)?;
+            let base_url = url.unwrap_or_else(|| format!("http://{}", cfg.bind));
+            if let Some(id) =
+                resolve_or_attach_via_http(&client, &base_url, token.as_deref(), &repo_arg).await
+            {
+                let mut req = client.post(format!("{base_url}/api/v1/repos/{id}/sync"));
+                if let Some(ref tok) = token {
+                    req = req.bearer_auth(tok);
+                }
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+                        println!(
+                            "Sync {id}: {} (via daemon)",
+                            body["outcome"].as_str().unwrap_or("ok")
+                        );
+                        return Ok(());
+                    }
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("daemon returned error: {body}"));
+                }
+            }
+
+            let store = Store::open_offline(paths).map_err(|e| e.to_string())?;
+            let outcome = store
+                .sync_repo(&repo_arg)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!("Sync {repo_arg}: {:?}", outcome);
+            Ok(())
+        }
+    }
+}
+
+/// Resolve a repo slug or path against the running daemon (auto-attaching if it's a path/URL).
+async fn resolve_or_attach_via_http(
+    client: &Client,
+    base_url: &str,
+    token: Option<&str>,
+    repo_arg: &str,
+) -> Option<String> {
+    let mut list_req = client.get(format!("{base_url}/api/v1/repos"));
+    if let Some(tok) = token {
+        list_req = list_req.bearer_auth(tok);
+    }
+    let resp = list_req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let repos = resp.json::<Vec<Value>>().await.ok()?;
+    if let Some(existing) = repos.iter().find(|r| {
+        r["id"]
+            .as_str()
+            .map(|s| s.eq_ignore_ascii_case(repo_arg))
+            .unwrap_or(false)
+            || r["name"]
+                .as_str()
+                .map(|s| s.eq_ignore_ascii_case(repo_arg))
+                .unwrap_or(false)
+            || r["local_path"].as_str() == Some(repo_arg)
+    }) {
+        return existing["id"].as_str().map(ToOwned::to_owned);
+    }
+
+    // Try attaching path/URL on the running daemon
+    let mut attach_req = client
+        .post(format!("{base_url}/api/v1/repos"))
+        .json(&json!({ "path": repo_arg }));
+    if let Some(tok) = token {
+        attach_req = attach_req.bearer_auth(tok);
+    }
+    let attached = attach_req.send().await.ok()?;
+    if !attached.status().is_success() {
+        return None;
+    }
+    let view = attached.json::<Value>().await.ok()?;
+    view["id"].as_str().map(ToOwned::to_owned)
+}
+
+fn env_or_config_token(config_token: Option<String>) -> Option<String> {
+    std::env::var("TUHDOO_AUTH_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or(config_token)
 }
 
 fn resolve_repo_arg(explicit: Option<String>) -> Result<String, String> {

@@ -11,16 +11,17 @@ tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime depende
 
 | Command | Description |
 |---|---|
-| `tuhdoo serve [--bind 127.0.0.1:7420]` | Run the user-level daemon in the foreground (Web App, REST/SSE API, and `/mcp`). |
+| `tuhdoo serve [--bind 127.0.0.1:7420] [--hosted] [--token <secret>]` | Run the daemon in the foreground (Web App, REST/SSE API, and `/mcp`). `--hosted` binds `0.0.0.0:$PORT` and requires a bearer token (`--token`, `TUHDOO_AUTH_TOKEN`, or `config.toml`). |
 | `tuhdoo service install [--bind ...]` | Install and start the background user service (`launchd` on macOS, `systemd --user` on Linux). |
 | `tuhdoo service status` | Check whether the background daemon service is running. |
 | `tuhdoo service uninstall` | Stop and remove the background daemon service. |
 | `tuhdoo open [--url ...]` | Auto-attach the current Git repo (if inside one) and open the Web App in your browser. |
 | `tuhdoo add <title> [--ready] [-p 0..3] [-e <epic>] [-d <desc>]` | Quickly capture a task from the terminal (talks to the running daemon for instant SSE updates, or writes locally if stopped). |
-| `tuhdoo repo list` | List all registered repositories and any private-ledger mappings. |
+| `tuhdoo repo list` | List all registered repositories and any private-ledger mappings (routed through the running daemon when available). |
 | `tuhdoo repo map <ledger-remote>` | Redirect the current repo's `refs/tuhdoo/data` to a separate private Git remote. |
 | `tuhdoo repo unmap` | Remove a private-ledger redirect and revert to the repo's own `refs/tuhdoo/data`. |
 | `tuhdoo repo sync` | Force an immediate fetch/merge/push of `refs/tuhdoo/data`. |
+| `tuhdoo import-v1 [--source <path>] [--ref refs/heads/tuhdoo] [--dry-run]` | Non-destructively migrate tasks, dependencies, and notes from a tuhdoo v1 `tuhdoo` event branch into `refs/tuhdoo/data`. |
 | `tuhdoo mcp [--url ...] [--repo ...]` | Lightweight stdio-to-HTTP MCP proxy for agent harnesses without native Streamable HTTP support. |
 | `tuhdoo info` | Print version, schema version, ref name, and config/cache/mirror paths. |
 

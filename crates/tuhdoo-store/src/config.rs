@@ -140,11 +140,11 @@ impl DaemonConfig {
     /// Find an already-registered repo by id, display name, or any path inside its checkout.
     pub fn find_repo(&self, query: &str) -> Option<&RepoEntry> {
         let q = query.trim();
-        if let Some(found) = self
-            .repos
-            .iter()
-            .find(|r| r.id.eq_ignore_ascii_case(q) || r.name.eq_ignore_ascii_case(q))
-        {
+        if let Some(found) = self.repos.iter().find(|r| {
+            r.id.eq_ignore_ascii_case(q)
+                || r.name.eq_ignore_ascii_case(q)
+                || r.ledger_remote.as_deref() == Some(q)
+        }) {
             return Some(found);
         }
         let p = Path::new(q);
@@ -199,6 +199,55 @@ impl DaemonConfig {
         self.repos.push(entry.clone());
         entry
     }
+
+    /// Register a hosted remote Git URL backed by a bare mirror (no source checkout).
+    pub fn register_remote(&mut self, remote_url: &str, mirror_path: PathBuf) -> RepoEntry {
+        if let Some(existing) = self
+            .repos
+            .iter()
+            .find(|r| r.local_path == mirror_path || r.ledger_remote.as_deref() == Some(remote_url))
+        {
+            return existing.clone();
+        }
+
+        let slug = parse_remote_slug(remote_url).unwrap_or_else(|| {
+            remote_url
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+                .rsplit(['/', ':'])
+                .next()
+                .unwrap_or("repo")
+                .to_string()
+        });
+        let short_name = slug.rsplit('/').next().unwrap_or(&slug).to_string();
+        let base_id = slugify_id(&short_name);
+        let mut id = base_id.clone();
+        let mut n = 2usize;
+        while self.repos.iter().any(|r| r.id == id) {
+            id = format!("{base_id}-{n}");
+            n += 1;
+        }
+        let prefix = normalize_prefix(&derive_prefix_from_repo_name(&short_name));
+        let entry = RepoEntry {
+            id,
+            name: slug,
+            local_path: mirror_path,
+            prefix,
+            ledger_remote: Some(remote_url.to_string()),
+        };
+        self.repos.push(entry.clone());
+        entry
+    }
+}
+
+/// Returns true if `raw` looks like a remote Git URL rather than a local directory path.
+pub fn is_remote_url(raw: &str) -> bool {
+    let s = raw.trim();
+    s.starts_with("https://")
+        || s.starts_with("http://")
+        || s.starts_with("ssh://")
+        || s.starts_with("git@")
+        || s.starts_with("file://")
 }
 
 fn slugify_id(raw: &str) -> String {

@@ -1,7 +1,7 @@
 //! OS background service installation (`launchd` on macOS, `systemd --user` on Linux).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const LAUNCHD_LABEL: &str = "com.tuhdoo.daemon";
@@ -86,6 +86,8 @@ pub fn install(bind: &str) -> Result<(), String> {
         let domain = macos_gui_domain();
         let _ = Command::new("launchctl")
             .args(["bootout", &domain, plist_path.to_str().unwrap_or("")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
         let status = Command::new("launchctl")
             .args(["bootstrap", &domain, plist_path.to_str().unwrap_or("")])
@@ -134,6 +136,8 @@ pub fn uninstall() -> Result<(), String> {
         let domain = macos_gui_domain();
         let _ = Command::new("launchctl")
             .args(["bootout", &domain, plist_path.to_str().unwrap_or("")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
         if plist_path.exists() {
             std::fs::remove_file(&plist_path).map_err(|e| e.to_string())?;

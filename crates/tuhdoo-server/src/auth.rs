@@ -18,7 +18,7 @@ pub async fn require_auth_if_configured(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let expected = store.config_snapshot().auth_token;
+    let expected = store.effective_auth_token();
     let Some(secret) = expected.as_deref().filter(|s| !s.is_empty()) else {
         return next.run(req).await;
     };

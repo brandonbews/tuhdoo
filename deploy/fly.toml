@@ -1,0 +1,35 @@
+# Fly.io deployment template for hosted tuhdoo daemon mode.
+#
+# Quick deploy:
+#   fly apps create <your-app-name>
+#   fly volumes create tuhdoo_data --size 1 --region <region>
+#   fly secrets set TUHDOO_AUTH_TOKEN="$(openssl rand -hex 32)"
+#   fly deploy --config deploy/fly.toml
+
+app = "tuhdoo-hosted"
+primary_region = "sea"
+
+[build]
+  dockerfile = "../Dockerfile"
+
+[env]
+  PORT = "7420"
+  TUHDOO_CONFIG_DIR = "/data/config"
+  TUHDOO_DATA_DIR = "/data/state"
+
+[mounts]
+  source = "tuhdoo_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 7420
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "3s"
+    method = "get"
+    path = "/api/v1/health"

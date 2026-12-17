@@ -222,9 +222,9 @@ impl GitRepo {
         }
     }
 
-    /// Read a complete `RepoState` from any commit/tree revision `rev` in a single
-    /// batched `git cat-file --batch` pass (zero worktree access).
-    pub fn read_state(&self, rev: &str) -> Result<RepoState, GitError> {
+    /// Read all blob `(path, bytes)` entries under a Git commit/tree revision `rev`
+    /// in a single batched `git cat-file --batch` pass (zero worktree access).
+    pub fn read_tree_blobs(&self, rev: &str) -> Result<Vec<(String, Vec<u8>)>, GitError> {
         let ls_out = self.git_cmd().args(["ls-tree", "-r", "-z", rev]).output()?;
         if !ls_out.status.success() {
             return Err(GitError::Command {
@@ -234,7 +234,6 @@ impl GitRepo {
             });
         }
 
-        // Parse NUL-delimited entries: `<mode> <type> <oid>\t<path>\0`
         let mut entries: Vec<(String, String)> = Vec::new();
         for chunk in ls_out.stdout.split(|&b| b == 0) {
             if chunk.is_empty() {
@@ -258,7 +257,13 @@ impl GitRepo {
             }
         }
 
-        let blobs = self.read_blobs_batch(&entries)?;
+        self.read_blobs_batch(&entries)
+    }
+
+    /// Read a complete `RepoState` from any commit/tree revision `rev` in a single
+    /// batched `git cat-file --batch` pass (zero worktree access).
+    pub fn read_state(&self, rev: &str) -> Result<RepoState, GitError> {
+        let blobs = self.read_tree_blobs(rev)?;
 
         let mut meta = Meta::new("TSK");
         let mut epics = BTreeMap::new();

@@ -50,6 +50,15 @@ This gives you private HTTPS across your tailnet (with automatic TLS certificate
 
 Edits you make from your phone or laptop hit the live daemon on your host machine immediately (<5 ms), broadcast live to all connected tabs, and push `refs/tuhdoo/data` to GitHub in the background after a short debounce window.
 
-## Preparing for a hosted daemon
+## Running a hosted daemon
 
-If you expose tuhdoo outside loopback or a private tailnet (for example on a VPS), set `auth_token` in your daemon `config.toml`. When configured, every `/api/v1/*` (except `/api/v1/health`) and `/mcp` request requires `Authorization: Bearer <token>`.
+The same single binary can run on a VPS, Fly.io, or container host without local source checkouts:
+
+```sh
+TUHDOO_AUTH_TOKEN=your-secret-token tuhdoo serve --hosted
+```
+
+- `--hosted` binds `0.0.0.0:$PORT` (default `7420`) and refuses to start unless an auth token is supplied via `--token`, `TUHDOO_AUTH_TOKEN`, or `auth_token` in `config.toml`.
+- Every `/api/v1/*` (except `/api/v1/health`) and `/mcp` request requires `Authorization: Bearer <token>`.
+- Attach repositories directly by remote Git URL (via `POST /api/v1/repos` or `manage_repo(action: "attach")`) — the hosted daemon maintains lightweight bare mirrors under `TUHDOO_DATA_DIR/mirrors` that only fetch and push `refs/tuhdoo/data`.
+- Ready-to-use `Dockerfile` and `deploy/fly.toml` manifests are included in the repository root.
