@@ -7,6 +7,11 @@ license.workspace = true
 [dependencies]
 tuhdoo-core.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

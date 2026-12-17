@@ -1,4 +1,13 @@
-//! Zero-worktree Git object plumbing for `refs/tuhdoo/data` and background
-//! push/fetch synchronization.
+//! Zero-worktree Git object plumbing for `refs/tuhdoo/data`, private-ledger
+//! bare mirrors, and background push/fetch synchronization.
 
+pub mod error;
+pub mod mirror;
+pub mod plumbing;
+pub mod sync;
+
+pub use error::GitError;
+pub use mirror::{ensure_ledger_mirror, mirror_dir_for_remote};
+pub use plumbing::{GitRepo, PushOutcome, REMOTE_TRACKING_REF};
+pub use sync::{BackgroundSyncer, SyncEvent, SyncOutcome, SyncOutcomeKind, sync_once};
 pub use tuhdoo_core::DATA_REF;
