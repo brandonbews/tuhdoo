@@ -1,7 +1,11 @@
 //! OS background service installation (`launchd` on macOS, `systemd --user` on Linux).
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const LAUNCHD_LABEL: &str = "com.tuhdoo.daemon";
