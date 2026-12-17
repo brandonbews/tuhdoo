@@ -5,7 +5,7 @@ pub mod config;
 pub mod error;
 pub mod service;
 
-pub use cache::{CacheDb, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView};
+pub use cache::{CacheDb, EpicDetail, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView};
 pub use config::{DEFAULT_BIND, DEFAULT_SYNC_DEBOUNCE_MS, DaemonConfig, RepoEntry, StorePaths};
 pub use error::StoreError;
 pub use service::{CreateTaskInput, RepoView, Store, StoreEvent, UpdateTaskInput, UpsertEpicInput};

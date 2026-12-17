@@ -31,13 +31,19 @@ pub struct GitRepo {
 }
 
 impl GitRepo {
-    /// Discover the Git repository containing `path` (supports normal checkouts
-    /// and bare repositories).
+    /// Discover the Git repository containing `path` (supports normal checkouts,
+    /// linked worktrees — normalized back to the primary repository root via
+    /// `--git-common-dir` — and bare repositories).
     pub fn discover(path: &Path) -> Result<Self, GitError> {
         let out = Command::new("git")
             .arg("-C")
             .arg(path)
-            .args(["rev-parse", "--is-bare-repository", "--git-dir"])
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--is-bare-repository",
+                "--git-common-dir",
+            ])
             .output()?;
         if !out.status.success() {
             return Err(GitError::NotAGitRepo(path.display().to_string()));
@@ -45,37 +51,36 @@ impl GitRepo {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut lines = stdout.lines();
         let is_bare = lines.next().map(|l| l.trim() == "true").unwrap_or(false);
-        let git_dir_raw = lines
+        let common_dir_raw = lines
             .next()
-            .ok_or_else(|| GitError::Parse("missing --git-dir output".into()))?
+            .ok_or_else(|| GitError::Parse("missing --git-common-dir output".into()))?
             .trim();
+        let common_dir = PathBuf::from(common_dir_raw);
+        let common_canon = common_dir.canonicalize().unwrap_or(common_dir);
 
         if is_bare {
-            let resolved = if Path::new(git_dir_raw).is_absolute() {
-                PathBuf::from(git_dir_raw)
-            } else {
-                path.join(git_dir_raw)
-            };
-            let canon = resolved.canonicalize().unwrap_or(resolved);
             return Ok(Self {
-                path: canon,
+                path: common_canon,
                 is_bare: true,
             });
         }
 
-        let top = Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()?;
-        if !top.status.success() {
-            return Err(GitError::NotAGitRepo(path.display().to_string()));
+        // For both the main checkout and any linked worktree, `--git-common-dir`
+        // points to `<primary-root>/.git`. Normalize to `<primary-root>` so
+        // parallel worktree agents share one registered repo entry.
+        if common_canon.file_name().and_then(|n| n.to_str()) == Some(".git")
+            && let Some(primary_root) = common_canon.parent()
+        {
+            return Ok(Self {
+                path: primary_root.to_path_buf(),
+                is_bare: false,
+            });
         }
-        let root = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
-        let canon = root.canonicalize().unwrap_or(root);
+
+        // Worktree attached to a bare repository -> operate directly on the bare common dir.
         Ok(Self {
-            path: canon,
-            is_bare: false,
+            path: common_canon,
+            is_bare: true,
         })
     }
 

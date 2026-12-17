@@ -76,6 +76,7 @@ fn auto_register_crud_fts_cas_and_disposable_cache_rebuild() {
                 priority: Some(Priority::Urgent),
                 epic_id: Some(epic.id.clone()),
                 blocked_reason: None,
+                blocked_by: Vec::new(),
             },
         )
         .unwrap();
@@ -91,6 +92,7 @@ fn auto_register_crud_fts_cas_and_disposable_cache_rebuild() {
                 priority: Some(Priority::Medium),
                 epic_id: Some(epic.id.clone()),
                 blocked_reason: None,
+                blocked_by: Vec::new(),
             },
         )
         .unwrap();
@@ -237,4 +239,78 @@ async fn daemon_level_private_ledger_mapping_keeps_public_repo_clean() {
         .unwrap();
     assert!(!pub_ref.status.success());
     assert!(!public_repo.join(".tuhdoo").exists());
+}
+
+#[tokio::test]
+async fn auto_fetch_on_first_attach_pulls_existing_remote_backlog() {
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["init", "--bare", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let clone_a = tmp.path().join("clone-a");
+    init_git_repo(&clone_a);
+    for args in [
+        vec!["remote", "add", "origin", origin.to_str().unwrap()],
+        vec!["push", "-u", "origin", "main", "--quiet"],
+    ] {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&clone_a)
+                .args(&args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    // Machine A creates a task and syncs refs/tuhdoo/data to origin
+    let store_a = Store::open_offline(StorePaths::in_dir(&tmp.path().join("daemon-a"))).unwrap();
+    let repo_a = store_a.resolve_repo_id(clone_a.to_str().unwrap()).unwrap();
+    store_a
+        .create_task(
+            &repo_a,
+            CreateTaskInput {
+                title: "Existing remote task".into(),
+                status: Some(TaskStatus::Ready),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store_a.sync_repo(&repo_a).await.unwrap();
+
+    // Machine B makes a fresh clone and auto-attaches -> should fetch refs/tuhdoo/data immediately!
+    let clone_b = tmp.path().join("clone-b");
+    assert!(
+        Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                origin.to_str().unwrap(),
+                clone_b.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let store_b = Store::open_offline(StorePaths::in_dir(&tmp.path().join("daemon-b"))).unwrap();
+    let repo_b = store_b.resolve_repo_id(clone_b.to_str().unwrap()).unwrap();
+    let tasks = store_b
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_b),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "Existing remote task");
 }

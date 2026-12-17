@@ -13,8 +13,8 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tuhdoo_core::{ActiveAgent, DATA_REF, EpicStatus, Note, Priority, SCHEMA_VERSION, TaskStatus};
 use tuhdoo_store::{
-    CreateTaskInput, EpicView, RepoView, Store, StoreError, TaskDetail, TaskFilter, TaskView,
-    UpdateTaskInput, UpsertEpicInput,
+    CreateTaskInput, EpicDetail, EpicView, RepoView, Store, StoreError, TaskDetail, TaskFilter,
+    TaskView, UpdateTaskInput, UpsertEpicInput,
 };
 
 /// Deserialize an explicitly present JSON field (including `null`) as `Some(...)`,
@@ -101,6 +101,21 @@ pub async fn list_epics(
         None => None,
     };
     Ok(Json(store.list_epics(repo_id.as_deref())?))
+}
+
+pub async fn get_epic(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+    Query(q): Query<RepoQuery>,
+) -> Result<Json<EpicDetail>, ApiError> {
+    let repo_id = match q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => Some(store.resolve_repo_id(r)?),
+        None => None,
+    };
+    let detail = store
+        .get_epic(repo_id.as_deref(), &id)?
+        .ok_or_else(|| StoreError::EpicNotFound(id))?;
+    Ok(Json(detail))
 }
 
 #[derive(Deserialize)]
@@ -240,6 +255,8 @@ pub struct CreateTaskBody {
     pub epic_id: Option<String>,
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
 }
 
 pub async fn create_task(
@@ -255,6 +272,7 @@ pub async fn create_task(
             priority: body.priority,
             epic_id: body.epic_id,
             blocked_reason: body.blocked_reason,
+            blocked_by: body.blocked_by,
         },
     )?;
     Ok(Json(detail))

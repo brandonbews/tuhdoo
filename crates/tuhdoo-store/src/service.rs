@@ -1,7 +1,9 @@
 //! High-level daemon `Store` combining config, hidden-ref Git storage,
 //! disposable SQLite cache, atomic CAS updates, and SSE event broadcasting.
 
-use crate::cache::{CacheDb, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView};
+use crate::cache::{
+    CacheDb, EpicDetail, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView,
+};
 use crate::config::{DaemonConfig, RepoEntry, StorePaths};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,8 @@ pub struct CreateTaskInput {
     pub priority: Option<Priority>,
     pub epic_id: Option<String>,
     pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
 }
 
 /// Optional field patch (`None` = unchanged, `Some(None)` = clear, `Some(Some(v))` = set).
@@ -228,6 +232,9 @@ impl Store {
     }
 
     /// Auto-discover and register a local git repository from any path inside it.
+    ///
+    /// If the repo has no local `refs/tuhdoo/data` yet, performs a best-effort
+    /// initial fetch from its remote so fresh clones immediately see existing tasks.
     pub fn ensure_repo_by_path(&self, path: &Path) -> Result<RepoView, StoreError> {
         let git_repo = GitRepo::discover(path)?;
         let entry = {
@@ -237,6 +244,7 @@ impl Store {
             entry
         };
         self.reload_repo_from_git(&entry.id)?;
+        self.try_initial_remote_fetch(&entry.id);
         let _ = self.events.send(StoreEvent::RepoUpdated {
             repo_id: entry.id.clone(),
         });
@@ -321,10 +329,39 @@ impl Store {
             g.config.save(&g.paths.config_path)?;
         }
         self.reload_repo_from_git(&repo_id)?;
+        self.try_initial_remote_fetch(&repo_id);
         let _ = self.events.send(StoreEvent::RepoUpdated {
             repo_id: repo_id.clone(),
         });
         self.get_repo_view(&repo_id)
+    }
+
+    /// Best-effort fetch of remote `refs/tuhdoo/data` when a repo has no local ref yet.
+    fn try_initial_remote_fetch(&self, repo_id: &str) {
+        let git_repo = {
+            let g = self.inner.lock().unwrap();
+            let Some(loaded) = g.loaded.get(repo_id) else {
+                return;
+            };
+            if loaded.head_oid.is_some() {
+                return;
+            }
+            loaded.git_repo.clone()
+        };
+
+        if let Ok(outcome) = sync_once(&git_repo, None)
+            && matches!(
+                outcome,
+                SyncOutcome::FastForwarded(_) | SyncOutcome::Merged(_)
+            )
+            && self.reload_repo_from_git(repo_id).is_ok()
+        {
+            let now = system_now_ms();
+            if let Ok(g) = self.inner.lock() {
+                let head = g.loaded.get(repo_id).and_then(|r| r.head_oid.as_deref());
+                let _ = g.cache.update_sync_status(repo_id, head, Some(now), None);
+            }
+        }
     }
 
     fn open_storage_git_repo(paths: &StorePaths, entry: &RepoEntry) -> Result<GitRepo, StoreError> {
@@ -373,6 +410,15 @@ impl Store {
     pub fn list_epics(&self, repo_id: Option<&str>) -> Result<Vec<EpicView>, StoreError> {
         let g = self.inner.lock().unwrap();
         g.cache.query_epics(repo_id)
+    }
+
+    pub fn get_epic(
+        &self,
+        repo_id: Option<&str>,
+        id_or_title: &str,
+    ) -> Result<Option<EpicDetail>, StoreError> {
+        let g = self.inner.lock().unwrap();
+        g.cache.get_epic(repo_id, id_or_title)
     }
 
     pub fn upsert_epic(
@@ -539,6 +585,18 @@ impl Store {
                 None => None,
             };
 
+            let mut blocked_by_ids = Vec::with_capacity(input.blocked_by.len());
+            for item in &input.blocked_by {
+                let target = loaded
+                    .state
+                    .find_task(item)
+                    .map(|t| t.id)
+                    .ok_or_else(|| StoreError::TaskNotFound(item.clone()))?;
+                blocked_by_ids.push(target);
+            }
+            blocked_by_ids.sort();
+            blocked_by_ids.dedup();
+
             let (seq, display_id) = loaded.state.meta.allocate_seq();
             let task_id = EntityId::new_at(now);
             let status = input.status.unwrap_or(TaskStatus::Inbox);
@@ -554,6 +612,9 @@ impl Store {
             }
             if input.blocked_reason.is_some() {
                 task.blocked_reason.value = input.blocked_reason;
+            }
+            if !blocked_by_ids.is_empty() {
+                task.blocked_by.value = blocked_by_ids;
             }
 
             loaded.state.tasks.insert(task_id, task);
@@ -593,10 +654,13 @@ impl Store {
     ) -> Result<TaskDetail, StoreError> {
         let resolved_repo = match repo_arg {
             Some(r) => self.resolve_repo_id(r)?,
-            None => self
-                .get_task(None, id_or_key)?
-                .map(|d| d.task.repo_id)
-                .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?,
+            None => match self.get_task(None, id_or_key)? {
+                Some(d) => d.task.repo_id,
+                None => self
+                    .get_epic(None, id_or_key)?
+                    .map(|e| e.epic.repo_id)
+                    .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?,
+            },
         };
         self.ensure_loaded(&resolved_repo)?;
 
@@ -764,10 +828,13 @@ impl Store {
         }
         let resolved_repo = match repo_arg {
             Some(r) => self.resolve_repo_id(r)?,
-            None => self
-                .get_task(None, id_or_key)?
-                .map(|d| d.task.repo_id)
-                .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?,
+            None => match self.get_task(None, id_or_key)? {
+                Some(d) => d.task.repo_id,
+                None => self
+                    .get_epic(None, id_or_key)?
+                    .map(|e| e.epic.repo_id)
+                    .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?,
+            },
         };
         self.ensure_loaded(&resolved_repo)?;
 

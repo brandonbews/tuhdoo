@@ -231,7 +231,7 @@ async fn mcp_streamable_http_all_seven_tools_and_cas() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
-    // 3. tools/list -> 7 tools
+    // 3. tools/list -> 9 tools (7 core + get_epic + manage_repo)
     let (status, listed) = send_json(
         &app,
         Method::POST,
@@ -241,7 +241,7 @@ async fn mcp_streamable_http_all_seven_tools_and_cas() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 9);
 
     // 4. create_task auto-attaching local repo path
     let (status, created) = send_json(
@@ -321,6 +321,131 @@ async fn mcp_streamable_http_all_seven_tools_and_cas() {
     )
     .await;
     assert_eq!(conflict["result"]["isError"], true);
+
+    // 7. manage_repo list & sync + upsert_epic + epic notes + get_epic + create_task with blocked_by
+    let (_, repos_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": { "name": "manage_repo", "arguments": { "action": "list" } }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(repos_resp["result"]["isError"], false);
+    let repos_json: Value =
+        serde_json::from_str(repos_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(repos_json["repos"].as_array().unwrap().len(), 1);
+
+    let (_, epic_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_epic",
+                "arguments": {
+                    "repo": repo_dir.to_str().unwrap(),
+                    "title": "Auth Redesign",
+                    "description": "# Spec\nReplace legacy sessions with JWT."
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(epic_resp["result"]["isError"], false);
+    let epic_json: Value =
+        serde_json::from_str(epic_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let epic_id = epic_json["id"].as_str().unwrap();
+
+    // Attach a decision note directly to the epic and create a dependent task
+    let (_, note_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "add_note",
+                "arguments": {
+                    "id": epic_id,
+                    "actor": "claude",
+                    "body": "Decision: use short-lived access tokens with refresh rotation."
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(note_resp["result"]["isError"], false);
+
+    let (_, dep_task_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "repo": repo_dir.to_str().unwrap(),
+                    "title": "Roll out token refresh",
+                    "epic_id": epic_id,
+                    "blocked_by": ["AGE-1"]
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(dep_task_resp["result"]["isError"], false);
+    let dep_task_json: Value = serde_json::from_str(
+        dep_task_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dep_task_json["blocked_by"].as_array().unwrap().len(), 1);
+
+    // Fetch full epic spec + notes + child tasks via get_epic (by title!)
+    let (_, get_epic_resp) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "get_epic",
+                "arguments": { "repo": repo_dir.to_str().unwrap(), "id": "Auth Redesign" }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(get_epic_resp["result"]["isError"], false);
+    let detail: Value = serde_json::from_str(
+        get_epic_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(detail["description"].as_str().unwrap().contains("# Spec"));
+    assert_eq!(detail["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["tasks"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

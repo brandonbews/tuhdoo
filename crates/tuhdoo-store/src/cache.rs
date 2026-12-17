@@ -65,6 +65,14 @@ pub struct EpicView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicDetail {
+    #[serde(flatten)]
+    pub epic: EpicView,
+    pub notes: Vec<Note>,
+    pub tasks: Vec<TaskView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncStatusView {
     pub head_oid: Option<String>,
     pub last_synced_at: Option<u64>,
@@ -418,6 +426,54 @@ impl CacheDb {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn get_epic(
+        &self,
+        repo_id: Option<&str>,
+        id_or_title: &str,
+    ) -> Result<Option<EpicDetail>, StoreError> {
+        let needle = id_or_title.trim();
+        let epics = self.query_epics(repo_id)?;
+        let Some(epic) = epics
+            .into_iter()
+            .find(|e| e.id == needle || e.title.eq_ignore_ascii_case(needle))
+        else {
+            return Ok(None);
+        };
+
+        let mut nstmt = self.conn.prepare(
+            "SELECT id, entity_id, actor, is_agent, body, created_at
+             FROM notes
+             WHERE repo_id = ?1 AND entity_id = ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let note_rows = nstmt.query_map(params![&epic.repo_id, &epic.id], |r| {
+            let id_s: String = r.get(0)?;
+            let ent_s: String = r.get(1)?;
+            let id: EntityId = id_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let entity_id: EntityId = ent_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(Note {
+                id,
+                entity_id,
+                actor: r.get(2)?,
+                is_agent: r.get::<_, i64>(3)? != 0,
+                body: r.get(4)?,
+                created_at: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        let mut notes = Vec::new();
+        for n in note_rows {
+            notes.push(n?);
+        }
+
+        let tasks = self.query_tasks(&TaskFilter {
+            repo_id: Some(epic.repo_id.clone()),
+            epic_id: Some(epic.id.clone()),
+            ..Default::default()
+        })?;
+
+        Ok(Some(EpicDetail { epic, notes, tasks }))
     }
 
     pub fn query_tasks(&self, filter: &TaskFilter) -> Result<Vec<TaskView>, StoreError> {

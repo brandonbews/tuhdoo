@@ -26,7 +26,11 @@ pub fn build_router(store: Store) -> Router {
         .route("/api/v1/repos/{id}", patch(api::patch_repo))
         .route("/api/v1/repos/{id}/sync", post(api::sync_repo))
         .route("/api/v1/epics", get(api::list_epics).post(api::create_epic))
-        .route("/api/v1/epics/{id}", patch(api::patch_epic))
+        .route(
+            "/api/v1/epics/{id}",
+            get(api::get_epic).patch(api::patch_epic),
+        )
+        .route("/api/v1/epics/{id}/notes", post(api::add_note))
         .route("/api/v1/tasks", get(api::list_tasks).post(api::create_task))
         .route(
             "/api/v1/tasks/{id}",

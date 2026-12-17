@@ -319,3 +319,23 @@ async fn background_syncer_debounces_and_pushes() {
     let pulled = syncer.force_sync("repo-b", repo_b).await.unwrap();
     assert_eq!(pulled, SyncOutcome::FastForwarded(state));
 }
+
+#[test]
+fn linked_worktree_discovers_primary_repo_root() {
+    let (tmp, repo_a, _repo_b, _origin) = setup_origin_and_clones();
+    let wt_path = tmp.path().join("linked-wt");
+    run_git(
+        repo_a.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat-wt",
+            wt_path.to_str().unwrap(),
+        ],
+    );
+
+    let discovered_from_wt = GitRepo::discover(&wt_path).unwrap();
+    assert_eq!(discovered_from_wt.path(), repo_a.path());
+    assert!(!discovered_from_wt.is_bare());
+}

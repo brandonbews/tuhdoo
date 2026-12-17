@@ -276,6 +276,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                         priority: prio,
                         epic_id,
                         blocked_reason: None,
+                        blocked_by: Vec::new(),
                     },
                 )
                 .map_err(|e| e.to_string())?;
