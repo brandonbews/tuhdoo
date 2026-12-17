@@ -1,0 +1,60 @@
+// Site-owned navigation config for the docs section.
+//
+// Ordering and sidebar titles live HERE, never in content frontmatter —
+// the content files in ../docs are the published docs root and must stay
+// site-agnostic (GFM + title/description frontmatter only).
+//
+// `file` is the path relative to the docs root (repo-root docs/).
+// `slug` is the route below /docs; [] is the docs index.
+
+export type NavEntry = {
+  slug: string[];
+  file: string;
+  title: string;
+};
+
+export const docsNav: NavEntry[] = [
+  { slug: [], file: "README.md", title: "Overview" },
+  {
+    slug: ["getting-started"],
+    file: "getting-started.md",
+    title: "Getting started",
+  },
+  {
+    slug: ["agent-workflow"],
+    file: "agent-workflow.md",
+    title: "Agent workflow & MCP",
+  },
+  {
+    slug: ["web-and-tailscale"],
+    file: "web-and-tailscale.md",
+    title: "Web App & Tailscale",
+  },
+  {
+    slug: ["storage-and-sync"],
+    file: "storage-and-sync.md",
+    title: "Hidden ref & sync",
+  },
+  {
+    slug: ["cli-and-uninstall"],
+    file: "cli-and-uninstall.md",
+    title: "CLI & uninstalling",
+  },
+];
+
+export function routeFor(entry: NavEntry): string {
+  return entry.slug.length === 0 ? "/docs" : `/docs/${entry.slug.join("/")}`;
+}
+
+export function findBySlug(slug: string[]): NavEntry | undefined {
+  const key = slug.join("/");
+  return docsNav.find((e) => e.slug.join("/") === key);
+}
+
+export function prevNext(entry: NavEntry): {
+  prev: NavEntry | undefined;
+  next: NavEntry | undefined;
+} {
+  const i = docsNav.indexOf(entry);
+  return { prev: docsNav[i - 1], next: docsNav[i + 1] };
+}
