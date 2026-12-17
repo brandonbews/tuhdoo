@@ -17,7 +17,7 @@ npm run build       # writes dist/, then fails if dist/ has any JavaScript (scri
 npm run preview     # serves dist/ (Astro's server, not Cloudflare's)
 ```
 
-From the repo root, `make test lint` runs the same build, lint and typecheck after the Go suite.
+From the repo root, `make check` runs the same build, lint and typecheck after the Rust and Web App checks.
 
 When Astro detects an agent, `dev` and `preview` start in the background and return. Stop them when you're done: `npx astro dev stop`, `npx astro preview stop`.
 

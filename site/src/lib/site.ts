@@ -9,10 +9,11 @@ export const ORIGIN = "https://tuhdoo.com";
 
 export const SITE_NAME = "tuhdoo";
 
-export const SITE_TITLE = "tuhdoo: a coordination fabric for agent fleets";
+export const SITE_TITLE =
+  "tuhdoo: local-first task tracker & MCP daemon backed by Git";
 
 export const SITE_DESCRIPTION =
-  "tuhdoo gives your coding agents a shared backlog, work queue, and activity ledger, stored on a git branch inside the repo it plans. It syncs over the git remote you already have — no server, no vendor, no accounts.";
+  "One lightweight Rust daemon, one global MCP endpoint, an optional embedded Web App, and hidden Git ref storage (refs/tuhdoo/data) that syncs over the remote you already have — no vendor, no accounts, no repo clutter.";
 
 export const REPO_URL = "https://github.com/brandonbews/tuhdoo";
 
@@ -22,5 +23,5 @@ export const OG_IMAGE = {
   type: "image/png",
   width: 1200,
   height: 630,
-  alt: "The tuhdoo wordmark, its double o drawn as two glassy dividing cells, above the tagline: a coordination fabric for agent fleets — on a git branch inside the repo it plans.",
+  alt: "The tuhdoo wordmark, its double o drawn as two glassy dividing cells, representing a local-first task tracker and MCP daemon backed by a hidden Git ref.",
 };

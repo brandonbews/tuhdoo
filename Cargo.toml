@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tuhdoo-core",
+    "crates/tuhdoo-git",
+    "crates/tuhdoo-store",
+    "crates/tuhdoo-server",
+    "crates/tuhdoo-cli",
+]
+
+[workspace.package]
+version = "1.0.0-beta.1"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+tuhdoo-core = { path = "crates/tuhdoo-core" }
+tuhdoo-git = { path = "crates/tuhdoo-git" }
+tuhdoo-store = { path = "crates/tuhdoo-store" }
+tuhdoo-server = { path = "crates/tuhdoo-server" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ulid = { version = "1", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "io-util", "io-std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+rusqlite = { version = "0.34", features = ["bundled"] }
+toml = "0.8"
+dirs = "6"
+axum = { version = "0.8", features = ["json", "query", "macros"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+rust-embed = "8"
+mime_guess = "2"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

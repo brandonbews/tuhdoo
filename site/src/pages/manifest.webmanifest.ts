@@ -3,10 +3,10 @@
 import type { APIRoute } from "astro";
 
 const manifest = {
-  name: "tuhdoo: a coordination fabric for agent fleets",
+  name: "tuhdoo: local-first task tracker & MCP daemon",
   short_name: "tuhdoo",
   description:
-    "tuhdoo gives agent fleets a shared backlog, work queue, and activity ledger, stored on a git branch inside the repo it plans. It syncs over the remote you already have and needs no server, no vendor, and no accounts.",
+    "One lightweight Rust daemon, one global MCP endpoint, an optional embedded Web App, and hidden Git ref storage (refs/tuhdoo/data) synced over the remote you already have.",
   start_url: "/",
   display: "minimal-ui",
   // Manifest colors cannot vary by color scheme; these are the light-theme

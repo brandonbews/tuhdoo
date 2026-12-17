@@ -1,25 +1,25 @@
 ---
 title: tuhdoo documentation
-description: An overview of tuhdoo and the reading order for its docs, from adopting it on a team through steering, joining, the agent protocol, workflow recipes, and uninstalling.
+description: Overview of tuhdoo v2 — a local-first task tracker and MCP daemon for coding agents and humans, backed by a hidden Git ref with an optional embedded Web App.
 ---
 
 # tuhdoo documentation
 
-These docs are for teams that steer coding agents with tuhdoo, and for the agents themselves. They take you from adopting tuhdoo on a team through day-to-day steering, and they end with how to remove it.
+tuhdoo is a local-first task tracker designed for coding agents first, with a calm optional Web App for humans.
 
-## What tuhdoo is
+Instead of floating `TODO.md` files, per-repo config files, or hosted third-party trackers, tuhdoo runs as **one lightweight Rust daemon** on your machine and stores every repository's epics, tasks, and notes inside a **hidden Git ref (`refs/tuhdoo/data`)** that syncs over the Git remote you already have.
 
-Steering coding agents with TODO files breaks at fleet scale. Parallel agents trample each other's work. Sessions die and take their context with them. Nothing records what actually happened.
+## Core ideas
 
-tuhdoo replaces the TODO file with a shared backlog and an activity ledger. Both live on the **data branch**: a git orphan branch inside the repo it plans. The plan travels with the code, so one repo means one clone and one history. tuhdoo syncs through the git remote you already have. It needs no server, no vendor, and no accounts.
+- **Zero per-repo ceremony:** Install the binary once, start one user-level daemon, and point your agent harnesses at one global MCP URL (`http://127.0.0.1:7420/mcp`). Any local Git repo (or linked worktree) auto-attaches on first touch.
+- **Hidden Git storage:** Data lives on `refs/tuhdoo/data`, written directly to the Git object database without worktrees. It stays invisible in GitHub's branch dropdown, never triggers CI or preview deployments, and merges offline edits automatically per field using Hybrid Logical Clocks (HLC).
+- **100% agent-usable via MCP:** Nine focused tools let agents onboard repos, write living Epic specs, manage dependency-ordered tasks with atomic check-and-set claiming, and record notes — making the UI completely optional.
+- **Calm Web App when you want it:** The single binary embeds a fast, responsive Web App with live Server-Sent Events (SSE), keyboard-driven triage, and clean mobile access over Tailscale.
 
 ## Reading order
 
-Read the docs in this order:
-
-1. [Adopting tuhdoo](adopting.md) — start here. One person initializes tuhdoo, teammates join, agents connect, and humans steer from a terminal.
-2. [Steering a backlog](steering.md) — the human side of running a backlog: capture ideas, triage the inbox, promote tasks to prompt quality, shape the dependency graph, and answer escalations. It closes with a worked example.
-3. [Joining an existing tuhdoo repo](joining.md) — how a new machine joins a repo that already uses tuhdoo, plus the branch-protection and continuous integration (CI) settings the repo admin sets once.
-4. [tuhdoo agent protocol](agent-protocol.md) — the instruction text an agent harness loads: connecting, the twelve tools, the work loop, and escalation.
-5. [Workflow recipes](recipes/README.md) — recommended patterns for the code workflow and host settings around the backlog. Recipes are suggestions, never protocol. Start with the [trunk-based pull request (PR) flow](recipes/trunk-based-pr-flow.md).
-6. [Uninstalling tuhdoo](uninstall.md) — how to remove tuhdoo from a machine with zero trace, and how a team retires its ledger.
+1. [Getting started](getting-started.md) — install the single binary, start the daemon service, and connect your agents once globally.
+2. [Agent workflow & MCP](agent-workflow.md) — the nine MCP tools, atomic claiming, Epic specs, and worktree-safe repo auto-onboarding.
+3. [Web App & Tailscale](web-and-tailscale.md) — views, keyboard shortcuts, live SSE sync, and private HTTPS access over Tailscale.
+4. [Hidden ref & sync](storage-and-sync.md) — how `refs/tuhdoo/data`, per-field HLC merging, SQLite FTS5 caching, and private-ledger redirects work under the hood.
+5. [CLI & uninstalling](cli-and-uninstall.md) — every CLI subcommand and how to uninstall with zero trace.

@@ -1,0 +1,393 @@
+//! Core domain entities for tuhdoo v2.
+
+use crate::SCHEMA_VERSION;
+use crate::hlc::{Hlc, Lww};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+use ulid::Ulid;
+
+/// Strongly-typed ULID identifier shared by epics, tasks, and notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EntityId(pub Ulid);
+
+impl EntityId {
+    /// Generate a fresh ULID stamped with `now_ms`.
+    pub fn new_at(now_ms: u64) -> Self {
+        let dt = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now_ms);
+        Self(Ulid::from_datetime(dt))
+    }
+
+    /// Generate a fresh ULID at the current system time.
+    pub fn new() -> Self {
+        Self(Ulid::new())
+    }
+
+    /// Construct a deterministic EntityId from a timestamp and 80 random bits.
+    /// Used for idempotent system-generated conflict notes.
+    pub fn from_parts(timestamp_ms: u64, random_u128: u128) -> Self {
+        Self(Ulid::from_parts(timestamp_ms, random_u128))
+    }
+
+    pub fn timestamp_ms(&self) -> u64 {
+        self.0.timestamp_ms()
+    }
+}
+
+impl Default for EntityId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for EntityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for EntityId {
+    type Err = ulid::DecodeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ulid::from_str(s).map(Self)
+    }
+}
+
+/// Repository metadata stored in `meta.json` on `refs/tuhdoo/data`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    pub schema_version: u32,
+    pub prefix: String,
+    pub next_seq: u64,
+}
+
+impl Meta {
+    pub fn new(prefix: impl Into<String>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            prefix: normalize_prefix(&prefix.into()),
+            next_seq: 1,
+        }
+    }
+
+    /// Allocate the next display ID and increment `next_seq`.
+    pub fn allocate_seq(&mut self) -> (u64, String) {
+        let seq = self.next_seq.max(1);
+        self.next_seq = seq + 1;
+        let display_id = format_display_id(&self.prefix, seq);
+        (seq, display_id)
+    }
+}
+
+/// Normalize a repository prefix (e.g. `"tuhdoo"` -> `"TUH"` if needed, or uppercase ASCII).
+pub fn normalize_prefix(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .take(6)
+        .collect();
+    if cleaned.is_empty() {
+        "TSK".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Format a human-readable display ID like `TUH-14`.
+pub fn format_display_id(prefix: &str, seq: u64) -> String {
+    format!("{prefix}-{seq}")
+}
+
+/// Derive a default 3-letter prefix from a repository name (e.g. `"tuhdoo"` -> `"TUH"`).
+pub fn derive_prefix_from_repo_name(repo_name: &str) -> String {
+    let alpha: String = repo_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .take(3)
+        .collect();
+    if alpha.is_empty() {
+        "TSK".to_string()
+    } else {
+        alpha
+    }
+}
+
+/// Task/Epic priority: `0` (Urgent) through `3` (Low).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Priority {
+    Urgent = 0,
+    High = 1,
+    Medium = 2,
+    Low = 3,
+}
+
+impl Priority {
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Urgent),
+            1 => Some(Self::High),
+            2 => Some(Self::Medium),
+            3 => Some(Self::Low),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Priority {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.as_u8())
+    }
+}
+
+impl<'de> Deserialize<'de> for Priority {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let v = u8::deserialize(deserializer)?;
+        Self::from_u8(v).ok_or_else(|| {
+            serde::de::Error::custom(format!("invalid priority {v}, expected 0..=3"))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpicStatus {
+    Planned,
+    Active,
+    Paused,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Inbox,
+    OnHold,
+    Ready,
+    InProgress,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
+}
+
+/// Lightweight attribution of an agent currently working on a task.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ActiveAgent {
+    pub name: String,
+    pub machine: String,
+    pub started_at: u64,
+}
+
+/// First-class Epic (Linear "Project" equivalent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Epic {
+    pub id: EntityId,
+    pub created_at: u64,
+    pub title: Lww<String>,
+    pub description: Lww<String>,
+    pub status: Lww<EpicStatus>,
+    pub priority: Lww<Option<Priority>>,
+    pub color: Lww<Option<String>>,
+    pub deleted_at: Lww<Option<u64>>,
+}
+
+impl Epic {
+    pub fn new(id: EntityId, title: impl Into<String>, ts: Hlc) -> Self {
+        let created_at = ts.wall_ms;
+        Self {
+            id,
+            created_at,
+            title: Lww::new(title.into(), ts.clone()),
+            description: Lww::new(String::new(), ts.clone()),
+            status: Lww::new(EpicStatus::Active, ts.clone()),
+            priority: Lww::new(None, ts.clone()),
+            color: Lww::new(None, ts.clone()),
+            deleted_at: Lww::new(None, ts),
+        }
+    }
+
+    pub fn updated_at(&self) -> u64 {
+        [
+            self.created_at,
+            self.title.ts.wall_ms,
+            self.description.ts.wall_ms,
+            self.status.ts.wall_ms,
+            self.priority.ts.wall_ms,
+            self.color.ts.wall_ms,
+            self.deleted_at.ts.wall_ms,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(self.created_at)
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.value.is_some()
+    }
+}
+
+/// Core task entity stored at `tasks/<ulid>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: EntityId,
+    pub created_at: u64,
+    pub seq: Lww<u64>,
+    pub display_id: Lww<String>,
+    pub title: Lww<String>,
+    pub description: Lww<String>,
+    pub status: Lww<TaskStatus>,
+    pub priority: Lww<Option<Priority>>,
+    pub epic_id: Lww<Option<EntityId>>,
+    pub blocked_reason: Lww<Option<String>>,
+    pub blocked_by: Lww<Vec<EntityId>>,
+    pub active_agent: Lww<Option<ActiveAgent>>,
+    pub closed_at: Lww<Option<u64>>,
+    pub deleted_at: Lww<Option<u64>>,
+}
+
+impl Task {
+    pub fn new(
+        id: EntityId,
+        seq: u64,
+        display_id: impl Into<String>,
+        title: impl Into<String>,
+        status: TaskStatus,
+        ts: Hlc,
+    ) -> Self {
+        let created_at = ts.wall_ms;
+        let closed = if status.is_terminal() {
+            Some(created_at)
+        } else {
+            None
+        };
+        Self {
+            id,
+            created_at,
+            seq: Lww::new(seq, ts.clone()),
+            display_id: Lww::new(display_id.into(), ts.clone()),
+            title: Lww::new(title.into(), ts.clone()),
+            description: Lww::new(String::new(), ts.clone()),
+            status: Lww::new(status, ts.clone()),
+            priority: Lww::new(None, ts.clone()),
+            epic_id: Lww::new(None, ts.clone()),
+            blocked_reason: Lww::new(None, ts.clone()),
+            blocked_by: Lww::new(Vec::new(), ts.clone()),
+            active_agent: Lww::new(None, ts.clone()),
+            closed_at: Lww::new(closed, ts.clone()),
+            deleted_at: Lww::new(None, ts),
+        }
+    }
+
+    pub fn updated_at(&self) -> u64 {
+        [
+            self.created_at,
+            self.seq.ts.wall_ms,
+            self.display_id.ts.wall_ms,
+            self.title.ts.wall_ms,
+            self.description.ts.wall_ms,
+            self.status.ts.wall_ms,
+            self.priority.ts.wall_ms,
+            self.epic_id.ts.wall_ms,
+            self.blocked_reason.ts.wall_ms,
+            self.blocked_by.ts.wall_ms,
+            self.active_agent.ts.wall_ms,
+            self.closed_at.ts.wall_ms,
+            self.deleted_at.ts.wall_ms,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(self.created_at)
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.value.is_some()
+    }
+}
+
+/// Immutable append-only note on a task or epic (`notes/<entity_ulid>.jsonl`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Note {
+    pub id: EntityId,
+    pub entity_id: EntityId,
+    pub actor: String,
+    pub is_agent: bool,
+    pub body: String,
+    pub created_at: u64,
+}
+
+impl Note {
+    pub fn new(
+        id: EntityId,
+        entity_id: EntityId,
+        actor: impl Into<String>,
+        is_agent: bool,
+        body: impl Into<String>,
+        created_at: u64,
+    ) -> Self {
+        Self {
+            id,
+            entity_id,
+            actor: actor.into(),
+            is_agent,
+            body: body.into(),
+            created_at,
+        }
+    }
+}
+
+/// Full in-memory projection of a repository's `refs/tuhdoo/data` tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoState {
+    pub meta: Meta,
+    pub epics: BTreeMap<EntityId, Epic>,
+    pub tasks: BTreeMap<EntityId, Task>,
+    pub notes: BTreeMap<EntityId, Vec<Note>>,
+}
+
+impl RepoState {
+    pub fn new(prefix: impl Into<String>) -> Self {
+        Self {
+            meta: Meta::new(prefix),
+            epics: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            notes: BTreeMap::new(),
+        }
+    }
+
+    /// Add a note to an entity, keeping notes deduplicated and deterministically sorted.
+    pub fn add_note(&mut self, note: Note) {
+        let list = self.notes.entry(note.entity_id).or_default();
+        if !list.iter().any(|n| n.id == note.id) {
+            list.push(note);
+            list.sort_by_key(|a| (a.created_at, a.id));
+        }
+    }
+
+    /// Find a task by either its ULID or its display ID (case-insensitive).
+    pub fn find_task(&self, id_or_key: &str) -> Option<&Task> {
+        if let Ok(ulid) = EntityId::from_str(id_or_key)
+            && let Some(t) = self.tasks.get(&ulid)
+        {
+            return Some(t);
+        }
+        let needle = id_or_key.trim();
+        self.tasks
+            .values()
+            .find(|t| t.display_id.value.eq_ignore_ascii_case(needle))
+    }
+}

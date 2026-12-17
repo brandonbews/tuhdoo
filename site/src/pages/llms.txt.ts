@@ -16,9 +16,9 @@ export const GET: APIRoute = () => {
   const body = [
     "# tuhdoo",
     "",
-    "> tuhdoo is a coordination fabric for agent fleets, steered by humans: a shared backlog, work queue, and activity ledger living in a git orphan branch inside the repo it plans. It syncs through an ordinary git remote and needs no server, no vendor, and no accounts.",
+    "> tuhdoo is a local-first task tracker and MCP daemon for coding agents and humans. One lightweight Rust daemon manages all repositories, exposes a single global Streamable HTTP MCP endpoint (/mcp), embeds an optional Web App, and stores per-entity HLC JSON inside a hidden Git ref (refs/tuhdoo/data) synced over your existing Git remote.",
     "",
-    "Agents connect over MCP and work one recorded loop: claim, work, escalate, finish. The entire surface is twelve tools, few enough that the whole protocol fits in a single instruction file. Humans capture and shape tasks, then steer by answering escalations and reviewing outcomes.",
+    "Agents connect once globally and use nine focused MCP tools (manage_repo, list_epics, get_epic, upsert_epic, list_tasks, get_task, create_task, update_task, add_note) to auto-onboard repos and worktrees, keep living Markdown specs in Epics, claim tasks atomically via CAS, and sync without floating repo markdown files.",
     "",
     "The full documentation is concatenated in [llms-full.txt](" +
       `${ORIGIN}/llms-full.txt); the markdown source of every page lives in ` +

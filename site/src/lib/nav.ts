@@ -15,26 +15,31 @@ export type NavEntry = {
 
 export const docsNav: NavEntry[] = [
   { slug: [], file: "README.md", title: "Overview" },
-  { slug: ["steering"], file: "steering.md", title: "Steering a backlog" },
-  { slug: ["adopting"], file: "adopting.md", title: "Adopting tuhdoo" },
-  { slug: ["joining"], file: "joining.md", title: "Joining a repo" },
   {
-    slug: ["agent-protocol"],
-    file: "agent-protocol.md",
-    title: "Agent protocol",
-  },
-  { slug: ["recipes"], file: "recipes/README.md", title: "Workflow recipes" },
-  {
-    slug: ["recipes", "trunk-based-pr-flow"],
-    file: "recipes/trunk-based-pr-flow.md",
-    title: "Trunk-based PR flow",
+    slug: ["getting-started"],
+    file: "getting-started.md",
+    title: "Getting started",
   },
   {
-    slug: ["recipes", "vercel"],
-    file: "recipes/vercel.md",
-    title: "Vercel and the data branch",
+    slug: ["agent-workflow"],
+    file: "agent-workflow.md",
+    title: "Agent workflow & MCP",
   },
-  { slug: ["uninstall"], file: "uninstall.md", title: "Uninstalling" },
+  {
+    slug: ["web-and-tailscale"],
+    file: "web-and-tailscale.md",
+    title: "Web App & Tailscale",
+  },
+  {
+    slug: ["storage-and-sync"],
+    file: "storage-and-sync.md",
+    title: "Hidden ref & sync",
+  },
+  {
+    slug: ["cli-and-uninstall"],
+    file: "cli-and-uninstall.md",
+    title: "CLI & uninstalling",
+  },
 ];
 
 export function routeFor(entry: NavEntry): string {

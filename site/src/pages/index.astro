@@ -6,137 +6,135 @@ import { landingHead } from "../lib/head";
 <Base head={landingHead()}>
   <main id="main" class="landing">
     <section class="hero">
-      <h1>TODO.md was never built for a fleet.</h1>
+      <h1>One daemon. Hidden Git ref. Zero repo clutter.</h1>
       <p class="lede">
-        Steering coding agents with TODO files breaks at fleet scale: parallel
-        agents trample each other's work, sessions die and take their context
-        with them, and nothing records what actually happened. tuhdoo replaces
-        the TODO file with a shared backlog, work queue, and activity ledger,
-        stored on a git branch inside the repo it plans. It syncs over the git
-        remote you already have and needs no server, no vendor, and no
-        accounts.
+        tuhdoo is a local-first task tracker built for coding agents first, with
+        a calm embedded Web App when you want one. A single lightweight Rust
+        daemon manages every repository on your machine, exposes one global MCP
+        endpoint, and syncs epics, tasks, and notes inside a hidden Git ref
+        (<code>refs/tuhdoo/data</code>) over the remote you already have — no
+        vendor, no accounts, and no floating markdown plans.
       </p>
       <div class="hero-actions">
-        <a class="button" href="/docs">Read the docs</a>
-        <code class="install-snippet">npm i -D tuhdoo &amp;&amp; npx tuhdoo init</code>
+        <a class="button" href="/docs/getting-started">Get started</a>
+        <code class="install-snippet">tuhdoo service install &amp;&amp; tuhdoo open</code>
       </div>
     </section>
 
     <section class="section">
-      <h2>One repo. One clone. One history.</h2>
+      <h2>Stored in Git, invisible on GitHub.</h2>
       <p>
-        The backlog and every agent's activity live on the
-        <strong>data branch</strong>: an orphan git branch inside the repo, with
-        its own history, carrying coordination data instead of code. Clone the
-        repo and the whole plan comes with it; sync is a push and a pull over
-        the remote you already have. There is no server to run, yet the plan is
-        still distributed, version-tracked, and owned by whoever owns the repo.
+        Coordination data lives on a custom Git ref —
+        <code>refs/tuhdoo/data</code> — written straight into the Git object
+        database with zero worktrees. It stays hidden from GitHub's branch
+        dropdown, never triggers CI or preview deploys, and auto-merges offline
+        edits per field using Hybrid Logical Clocks. A disposable local SQLite
+        FTS5 index keeps filtering, epic progress, and search instantaneous.
       </p>
     </section>
 
     <section class="section">
-      <h2>The agent loop</h2>
+      <h2>Built for agents, UI optional</h2>
       <p>
-        Agents connect over the
-        <a href="https://modelcontextprotocol.io" rel="noopener">Model Context Protocol (MCP)</a>
-        and work one recorded loop: claim, work, escalate, finish. The entire
-        surface is twelve tools, few enough that the whole protocol fits in the
-        single instruction file an agent harness — the tool that runs your
-        agents — loads. Every step lands on the ledger, which is the only
-        continuity between one session and the next.
+        Configure one global
+        <a href="https://modelcontextprotocol.io" rel="noopener">Streamable HTTP MCP</a>
+        URL (<code>http://127.0.0.1:7420/mcp</code>) across every project. Nine
+        focused tools give agents everything they need to onboard repos, hold
+        living project specs, claim tasks atomically, and leave notes — without
+        committing <code>.mcp.json</code>, <code>.tuhdoo</code>, or floating
+        planning files.
       </p>
       <div class="card-grid">
         <div class="card">
-          <h3><span class="step">1</span>Claim</h3>
+          <h3><span class="step">1</span>Auto-onboard</h3>
           <p>
-            <code>claim_next</code> hands the agent the highest-priority ready
-            task with its description, acceptance criteria, prior notes, and run
-            history. A claim is an exclusive, time-boxed lease; if the agent
-            dies, the task returns to the pool.
+            Pass any local repository or linked Git worktree path. tuhdoo
+            resolves the primary repo via <code>--git-common-dir</code>, fetches
+            any existing remote backlog, and attaches automatically.
           </p>
         </div>
         <div class="card">
-          <h3><span class="step">2</span>Work</h3>
+          <h3><span class="step">2</span>Plan in Epics</h3>
           <p>
-            Work happens with ordinary git on ordinary branches; tuhdoo never
-            touches how code is written or merged. Notes on the ledger
-            checkpoint context for whoever picks the task up next.
+            Store full Markdown specs and chronological decision notes directly
+            on first-class Epics (<code>upsert_epic</code>,
+            <code>get_epic</code>), and link tasks with <code>blocked_by</code>
+            dependencies.
           </p>
         </div>
         <div class="card">
-          <h3><span class="step">3</span>Escalate</h3>
+          <h3><span class="step">3</span>Claim atomically</h3>
           <p>
-            When a question needs a human, the agent asks and hands off instead
-            of guessing. A blocking escalation holds the task until the question
-            is answered, and the next claimant receives the question and the
-            answer together.
+            <code>update_task</code> enforces compare-and-set guards
+            (<code>expected_status</code>, <code>expected_active_agent</code>)
+            inside the daemon so parallel agents never double-claim work.
           </p>
         </div>
         <div class="card">
-          <h3><span class="step">4</span>Finish</h3>
+          <h3><span class="step">4</span>Record &amp; sync</h3>
           <p>
-            Every run ends with a recorded outcome. Reporting
-            <code>done</code> means the acceptance criteria actually hold, and a
-            confirmation gate settles competing claims before anything merges.
+            Notes checkpoint progress, PR links, and human decisions. Writes
+            commit locally in milliseconds and push to your remote in the
+            background after a short debounce.
           </p>
         </div>
       </div>
     </section>
 
     <section class="section">
-      <h2>Your loop: capture, shape, drain</h2>
+      <h2>A calm Web App over localhost or Tailscale</h2>
       <p>
-        Capture ideas into the inbox the moment they occur — a title alone is
-        enough, and capturing never drags you into a planning session. Later,
-        work through the pile with an agent and shape captures into real tasks
-        with full descriptions, acceptance criteria, and dependency edges. Then
-        agents drain the ready pool while you watch progress from the tuhdoo TUI
-        (terminal user interface) and answer escalations on your schedule, not
-        the fleet's.
+        The single Rust binary embeds a responsive React Web App with live
+        Server-Sent Events across every open tab. Triage your
+        <strong>Inbox</strong>, scan <strong>Active</strong> work
+        (In Progress, Blocked / Waiting, Ready), drill into
+        <strong>Epics</strong> with circular progress rings, and inspect tasks
+        in a slide-over sheet with keyboard shortcuts
+        (<code>C</code>, <code>/</code>, <code>J</code>/<code>K</code>,
+        <code>Esc</code>). Run <code>tailscale serve</code> to triage from your
+        laptop or phone over private HTTPS.
       </p>
     </section>
 
     <section class="section">
-      <h2>No service attached</h2>
+      <h2>Zero friction, zero lock-in</h2>
       <div class="card-grid">
         <div class="card">
-          <h3>Nothing to run</h3>
+          <h3>One ~7 MB daemon</h3>
           <p>
-            tuhdoo ships as a binary and a git branch; there is no backend
-            service, no subscription, no signup, and no vendor to trust. If you
-            can clone the repo, you hold the entire coordination state, and
-            everything works offline.
+            Install once with <code>tuhdoo service install</code>
+            (<code>launchd</code> on macOS, <code>systemd --user</code> on
+            Linux). One daemon manages every repo instead of spawning a daemon
+            and MCP shim per project.
           </p>
         </div>
         <div class="card">
-          <h3>One backlog for the team</h3>
+          <h3>Private ledger mapping</h3>
           <p>
-            Everyone who clones the repo sees the same backlog, whatever code
-            branch they have checked out, and every action is attributed to the
-            human behind it. The plan also renders as browsable markdown on your
-            git host.
+            Keep a public repository's roadmap private by mapping it to a
+            separate private Git remote in daemon config — zero files committed
+            to the public repo.
           </p>
         </div>
         <div class="card">
           <h3>Leaves no trace</h3>
           <p>
-            Joining is a clone and one <code>init</code>; leaving is a handful of
-            git commands. tuhdoo installs no hooks, writes nothing into your
-            worktree, and puts no commits on your code branches.
+            No Git hooks, no dirty worktrees, no commits on code branches, and
+            no vendor database. Uninstall the service and delete one hidden ref
+            if you ever walk away.
           </p>
         </div>
       </div>
     </section>
 
     <section class="section">
-      <h2>Get started</h2>
+      <h2>Read the docs</h2>
       <p>
-        Install the single static binary from npm, a release archive, or
-        <code>go install</code>. Run <code>tuhdoo init</code>, then connect your
-        agent harness with one MCP config snippet.
+        Set up the daemon, connect your agent harnesses once globally, or learn
+        how <code>refs/tuhdoo/data</code> merges offline edits cleanly.
       </p>
       <p>
-        <a class="button" href="/docs">Docs: joining a repo, the agent protocol, workflow recipes →</a>
+        <a class="button" href="/docs">Docs: getting started, MCP workflow, Tailscale, storage →</a>
       </p>
     </section>
   </main>

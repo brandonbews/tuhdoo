@@ -1,4 +1,10 @@
+# Rust build outputs
+/target/
 /bin/
+
+# Web frontend
+/web/node_modules/
+/web/dist/
 
 # OS metadata
 .DS_Store
@@ -8,8 +14,7 @@ Thumbs.db
 # Agent worktrees (Claude Code)
 /.claude/worktrees/
 
-# Maintainer notes (a clone of the private tuhdoo-internal repo) and the local
-# agent instructions and command its install-hooks.sh links in
+# Maintainer notes (a clone of the private tuhdoo-internal repo) and local hooks
 /internal-docs
 /CLAUDE.local.md
 /.claude/commands/drain-backlog.md

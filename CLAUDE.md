@@ -1,17 +1,24 @@
-# tuhdoo
+# tuhdoo (v2)
 
-A coordination fabric for agent fleets, steered by humans: a shared backlog, work queue, and activity ledger on a git orphan branch, synced through an ordinary git remote. One Go binary (`cmd/tuhdoo`) carries the daemon, the MCP surface, the CLI and the TUI; `site/` is the website.
+Local-first task tracker and MCP daemon backed by a hidden Git ref (`refs/tuhdoo/data`). One Rust binary (`crates/tuhdoo-cli`) embeds the Web App (`web/`), serves the REST/SSE API and Streamable HTTP MCP (`/mcp`), and syncs per-entity JSON + HLC records directly into Git without worktrees. `site/` is the zero-JS Astro marketing & docs site rendering `docs/`.
 
 ## Building and testing
 
-- `make build` writes `bin/tuhdoo`.
-- `make test lint` runs the Go tests and `go vet`, and builds, lints and typechecks the site. It must be green before a commit. In a fresh worktree, run `npm ci` in `site/` first.
+- `make check` runs Rust formatting, Clippy (`-D warnings`), `cargo test --workspace`, `web/` typecheck & build, and `site/` Biome lint, `astro check`, and zero-JS static build.
+- `make release` builds `web/dist/`, embeds it into `target/release/tuhdoo`, and copies the binary to `bin/tuhdoo`.
+- In a fresh checkout, run `pnpm --dir web install` and `npm --prefix site ci` before `make check`.
 - The site in `site/` has its own commands and rules: `site/AGENTS.md`.
 
 ## Docs
 
-`docs/` is published content: the site renders it, and the binary embeds `docs/agent-protocol.md` (`tuhdoo protocol`). Everything in it is public. It is GitHub-flavored Markdown with relative links, and its frontmatter holds only `title` and `description`.
+`docs/` is published content: `site/` renders it directly as GitHub-flavored Markdown with relative `.md` links, and frontmatter holds only `title` and `description`.
 
-## Maintainer notes
+## Workspace layout
 
-`internal-docs/` is a gitignored clone of the private `brandonbews/tuhdoo-internal` repo; when it's there, `CLAUDE.local.md` loads its rules. It may be missing, and that's fine. To set it up on a computer, follow the README's "Private notes".
+- `crates/tuhdoo-core`: Pure domain types, ULID, HLC, per-field CRDT merge, display-ID collision resolution.
+- `crates/tuhdoo-git`: Zero-worktree Git object plumbing for `refs/tuhdoo/data`, worktree dedup, bare mirrors, and background sync.
+- `crates/tuhdoo-store`: Disposable SQLite query cache (WAL + FTS5) and daemon config/repo registry.
+- `crates/tuhdoo-server`: Axum HTTP server (REST + SSE + 9-tool Streamable HTTP MCP + `rust-embed` UI).
+- `crates/tuhdoo-cli`: Single `tuhdoo` CLI entrypoint (`serve`, `service`, `open`, `add`, `repo`, `mcp`, `info`).
+- `web/`: Vite + React + TypeScript embedded Web App.
+- `docs/` & `site/`: Public GFM docs and zero-JS Astro static site.
