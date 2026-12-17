@@ -1,0 +1,240 @@
+use std::path::Path;
+use std::process::Command;
+use tempfile::TempDir;
+use tuhdoo_core::{ActiveAgent, EpicStatus, Priority, TaskStatus};
+use tuhdoo_store::{
+    CreateTaskInput, Store, StoreError, StorePaths, TaskFilter, UpdateTaskInput, UpsertEpicInput,
+};
+
+fn init_git_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@local")
+            .env("GIT_COMMITTER_NAME", "tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@local")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "-b", "main", "--quiet"]);
+    std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
+    run(&["add", "README.md"]);
+    run(&["commit", "-m", "init", "--quiet"]);
+}
+
+#[test]
+fn auto_register_crud_fts_cas_and_disposable_cache_rebuild() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("my-app");
+    init_git_repo(&repo_dir);
+    let nested = repo_dir.join("src").join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let store_dir = tmp.path().join("tuhdoo-state");
+    let paths = StorePaths::in_dir(&store_dir);
+    let store = Store::open_offline(paths.clone()).unwrap();
+
+    // Auto-register from a nested subdir path
+    let repo_id = store.resolve_repo_id(nested.to_str().unwrap()).unwrap();
+    assert_eq!(repo_id, "my-app");
+    assert_eq!(store.list_repos().unwrap().len(), 1);
+
+    // Create an epic
+    let epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                title: Some("Rust Daemon".into()),
+                description: Some("Core HTTP + MCP server".into()),
+                status: Some(EpicStatus::Active),
+                priority: Some(Some(Priority::High)),
+                color: Some(Some("#a855f7".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(epic.total_count, 0);
+
+    // Create two tasks under the epic
+    let t1 = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Implement Streamable HTTP MCP".into(),
+                description: "Expose seven minimal tools over localhost".into(),
+                status: Some(TaskStatus::Ready),
+                priority: Some(Priority::Urgent),
+                epic_id: Some(epic.id.clone()),
+                blocked_reason: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(t1.task.display_id, "MYA-1");
+
+    let t2 = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Wire FTS5 search index".into(),
+                description: "Rebuild disposable sqlite cache".into(),
+                status: Some(TaskStatus::Done),
+                priority: Some(Priority::Medium),
+                epic_id: Some(epic.id.clone()),
+                blocked_reason: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(t2.task.display_id, "MYA-2");
+
+    // Epic progress counts reflect 1/2 done, 1 active
+    let epics = store.list_epics(Some(&repo_id)).unwrap();
+    assert_eq!(epics[0].done_count, 1);
+    assert_eq!(epics[0].total_count, 2);
+    assert_eq!(epics[0].active_count, 1);
+
+    // Atomic CAS: claim t1 succeeds when expected_status == Ready & expected_active_agent == None
+    let claimed = store
+        .update_task(
+            Some(&repo_id),
+            "mya-1",
+            UpdateTaskInput {
+                status: Some(TaskStatus::InProgress),
+                active_agent: Some(Some(ActiveAgent {
+                    name: "claude".into(),
+                    machine: "mac".into(),
+                    started_at: 12345,
+                })),
+                expected_status: Some(TaskStatus::Ready),
+                expected_active_agent: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(claimed.task.status, TaskStatus::InProgress);
+
+    // Second agent trying to claim with stale expected_status fails with Conflict
+    let cas_err = store
+        .update_task(
+            Some(&repo_id),
+            "MYA-1",
+            UpdateTaskInput {
+                status: Some(TaskStatus::InProgress),
+                expected_status: Some(TaskStatus::Ready),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(cas_err, StoreError::Conflict(_)));
+
+    // Add a note and search via FTS5 across note body
+    store
+        .add_note(
+            Some(&repo_id),
+            "MYA-1",
+            "claude",
+            true,
+            "Benchmarked quantum-fast SSE broadcast",
+        )
+        .unwrap();
+
+    let found = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            query: Some("quantum".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].display_id, "MYA-1");
+    assert_eq!(found[0].note_count, 1);
+
+    // Delete cache.db completely and reopen Store -> full rebuild from refs/tuhdoo/data
+    drop(store);
+    std::fs::remove_file(&paths.cache_db_path).unwrap();
+    let _ = std::fs::remove_file(paths.cache_db_path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(paths.cache_db_path.with_extension("db-shm"));
+
+    let rebuilt = Store::open_offline(paths).unwrap();
+    let detail = rebuilt.get_task(Some(&repo_id), "MYA-1").unwrap().unwrap();
+    assert_eq!(detail.task.title, "Implement Streamable HTTP MCP");
+    assert_eq!(detail.task.status, TaskStatus::InProgress);
+    assert_eq!(detail.notes.len(), 1);
+    assert!(detail.notes[0].body.contains("quantum-fast"));
+
+    // FTS5 works immediately after rebuild
+    let fts_after = rebuilt
+        .list_tasks(&TaskFilter {
+            query: Some("Streamable".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(fts_after.len(), 1);
+}
+
+#[tokio::test]
+async fn daemon_level_private_ledger_mapping_keeps_public_repo_clean() {
+    let tmp = TempDir::new().unwrap();
+    let public_repo = tmp.path().join("public-repo");
+    init_git_repo(&public_repo);
+
+    let private_remote = tmp.path().join("private-ledger.git");
+    std::fs::create_dir_all(&private_remote).unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&private_remote)
+        .args(["init", "--bare", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let paths = StorePaths::in_dir(&tmp.path().join("daemon"));
+    let store = Store::open_offline(paths).unwrap();
+    let repo_id = store
+        .resolve_repo_id(public_repo.to_str().unwrap())
+        .unwrap();
+
+    // Map public-repo to private-ledger.git without touching public-repo files
+    store
+        .set_ledger_mapping(&repo_id, Some(private_remote.to_str().unwrap().to_string()))
+        .unwrap();
+
+    store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Secret roadmap item".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    store.sync_repo(&repo_id).await.unwrap();
+
+    // Private remote now carries refs/tuhdoo/data, while public_repo has ZERO tuhdoo refs or files
+    let priv_ref = Command::new("git")
+        .arg("-C")
+        .arg(&private_remote)
+        .args(["rev-parse", "--verify", "refs/tuhdoo/data"])
+        .output()
+        .unwrap();
+    assert!(priv_ref.status.success());
+
+    let pub_ref = Command::new("git")
+        .arg("-C")
+        .arg(&public_repo)
+        .args(["rev-parse", "--verify", "--quiet", "refs/tuhdoo/data"])
+        .output()
+        .unwrap();
+    assert!(!pub_ref.status.success());
+    assert!(!public_repo.join(".tuhdoo").exists());
+}
