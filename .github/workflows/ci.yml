@@ -28,10 +28,10 @@ jobs:
 
       - name: Format, lint, typecheck, and build web + Rust workspace
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
           pnpm --dir web typecheck
           pnpm --dir web build
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo build --workspace
 

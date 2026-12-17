@@ -9,7 +9,7 @@ build: build-web build-rust build-site
 build-web:
 	$(PNPM) --dir web build
 
-build-rust:
+build-rust: build-web
 	$(CARGO) build --workspace
 
 build-site:
@@ -21,10 +21,10 @@ release: build-web
 	rm -f bin/tuhdoo
 	cp target/release/tuhdoo bin/tuhdoo
 
-test:
+test: build-web
 	$(CARGO) test --workspace
 
-lint: lint-site
+lint: build-web lint-site
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(PNPM) --dir web typecheck
