@@ -1884,6 +1884,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tuhdoo-core",
+ "tuhdoo-git",
  "tuhdoo-server",
  "tuhdoo-store",
 ]
