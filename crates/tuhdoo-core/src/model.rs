@@ -132,6 +132,15 @@ impl LabelDef {
     pub fn is_deleted(&self) -> bool {
         self.deleted_at.value.is_some()
     }
+
+    pub fn max_hlc(&self) -> &Hlc {
+        let Self { color, deleted_at } = self;
+        if color.ts >= deleted_at.ts {
+            &color.ts
+        } else {
+            &deleted_at.ts
+        }
+    }
 }
 
 /// Repository metadata stored in `meta.json` on `refs/tuhdoo/data`.
@@ -357,6 +366,30 @@ impl Epic {
     pub fn is_deleted(&self) -> bool {
         self.deleted_at.value.is_some()
     }
+
+    pub fn max_hlc(&self) -> &Hlc {
+        let Self {
+            id: _,
+            created_at: _,
+            title,
+            description,
+            status,
+            priority,
+            color,
+            deleted_at,
+        } = self;
+        [
+            &title.ts,
+            &description.ts,
+            &status.ts,
+            &priority.ts,
+            &color.ts,
+            &deleted_at.ts,
+        ]
+        .into_iter()
+        .max()
+        .expect("epic has at least one LWW field")
+    }
 }
 
 /// Core task entity stored at `tasks/<ulid>.json`.
@@ -439,6 +472,44 @@ impl Task {
     pub fn is_deleted(&self) -> bool {
         self.deleted_at.value.is_some()
     }
+
+    pub fn max_hlc(&self) -> &Hlc {
+        let Self {
+            id: _,
+            created_at: _,
+            seq,
+            display_id,
+            title,
+            description,
+            status,
+            priority,
+            epic_id,
+            blocked_reason,
+            blocked_by,
+            labels,
+            active_agent,
+            closed_at,
+            deleted_at,
+        } = self;
+        [
+            &seq.ts,
+            &display_id.ts,
+            &title.ts,
+            &description.ts,
+            &status.ts,
+            &priority.ts,
+            &epic_id.ts,
+            &blocked_reason.ts,
+            &blocked_by.ts,
+            &labels.ts,
+            &active_agent.ts,
+            &closed_at.ts,
+            &deleted_at.ts,
+        ]
+        .into_iter()
+        .max()
+        .expect("task has at least one LWW field")
+    }
 }
 
 /// Immutable append-only note on a task or epic (`notes/<entity_ulid>.jsonl`).
@@ -498,6 +569,17 @@ impl RepoState {
             list.push(note);
             list.sort_by_key(|a| (a.created_at, a.id));
         }
+    }
+
+    /// Highest HLC timestamp across every LWW field in labels, epics, and tasks.
+    pub fn max_hlc(&self) -> Option<&Hlc> {
+        self.meta
+            .labels
+            .values()
+            .map(LabelDef::max_hlc)
+            .chain(self.epics.values().map(Epic::max_hlc))
+            .chain(self.tasks.values().map(Task::max_hlc))
+            .max()
     }
 
     /// Find a task by either its ULID (with or without legacy `tuh-`/`t-` prefix)

@@ -1,9 +1,10 @@
 //! Disposable SQLite query cache (WAL + FTS5) rebuilt cleanly from `refs/tuhdoo/data`.
 
 use crate::error::StoreError;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
 use tuhdoo_core::{
     ActiveAgent, EntityId, EpicStatus, Note, Priority, RepoState, TaskStatus, default_label_color,
     normalize_labels,
@@ -103,19 +104,39 @@ impl CacheDb {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
-        )?;
+        conn.busy_timeout(Duration::from_millis(5_000))?;
+        // Switching a fresh database into WAL mode can return SQLITE_BUSY immediately
+        // without invoking busy_timeout when multiple openers race on the journal-mode
+        // lock upgrade; retry briefly until the transition completes.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA foreign_keys = ON;",
+            ) {
+                Ok(()) => break,
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::DatabaseBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
 
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.ensure_schema()?;
         Ok(db)
     }
 
-    fn ensure_schema(&self) -> Result<(), StoreError> {
-        self.conn.execute(
+    fn ensure_schema(&mut self) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        tx.execute(
             "CREATE TABLE IF NOT EXISTS cache_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -123,8 +144,7 @@ impl CacheDb {
             [],
         )?;
 
-        let current: Option<String> = self
-            .conn
+        let current: Option<String> = tx
             .query_row(
                 "SELECT value FROM cache_meta WHERE key = 'schema_version'",
                 [],
@@ -133,7 +153,7 @@ impl CacheDb {
             .optional()?;
 
         if current.as_deref() != Some(CACHE_SCHEMA_VERSION) {
-            self.conn.execute_batch(
+            tx.execute_batch(
                 "DROP TABLE IF EXISTS tasks_fts;
                  DROP TABLE IF EXISTS task_labels;
                  DROP TABLE IF EXISTS repo_labels;
@@ -224,11 +244,12 @@ impl CacheDb {
                      notes_text
                  );",
             )?;
-            self.conn.execute(
+            tx.execute(
                 "INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('schema_version', ?1)",
                 params![CACHE_SCHEMA_VERSION],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -590,7 +611,7 @@ impl CacheDb {
                     t.created_at, t.updated_at, t.closed_at,
                     (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
              FROM tasks t
-             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id",
+             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id AND e.deleted_at IS NULL",
         );
 
         let mut clauses: Vec<String> = Vec::new();
@@ -603,7 +624,9 @@ impl CacheDb {
             .filter(|s| !s.is_empty())
         {
             let fts_expr = build_fts_query(q);
-            if !fts_expr.is_empty() {
+            if fts_expr.is_empty() {
+                clauses.push("0 = 1".to_string());
+            } else {
                 sql.push_str(
                     " INNER JOIN tasks_fts f ON f.repo_id = t.repo_id AND f.task_id = t.id",
                 );
@@ -698,7 +721,7 @@ impl CacheDb {
                     t.created_at, t.updated_at, t.closed_at,
                     (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
              FROM tasks t
-             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id
+             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id AND e.deleted_at IS NULL
              WHERE t.deleted_at IS NULL AND (t.id = ?1 OR t.id = ?2 OR t.display_id = ?1 COLLATE NOCASE)",
         );
         let mut values: Vec<rusqlite::types::Value> =
@@ -785,15 +808,8 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
 }
 
 fn build_fts_query(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(|tok| {
-            let clean: String = tok
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            clean
-        })
-        .filter(|s| !s.is_empty())
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
         .map(|tok| format!("\"{tok}\"*"))
         .collect::<Vec<_>>()
         .join(" ")
