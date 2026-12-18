@@ -7,8 +7,16 @@ import { Sidebar } from "./components/Sidebar";
 import { TaskRow } from "./components/TaskRow";
 import { TaskSheet } from "./components/TaskSheet";
 import { PriorityGlyph, ProgressRing, StatusGlyph } from "./icons";
-import type { EpicView, NavTarget, RepoView, TaskDetail, TaskStatus, TaskView } from "./types";
-import { EPIC_COLORS, EPIC_STATUS_LABELS } from "./types";
+import type {
+  EpicView,
+  LabelView,
+  NavTarget,
+  RepoView,
+  TaskDetail,
+  TaskStatus,
+  TaskView,
+} from "./types";
+import { EPIC_COLORS, EPIC_STATUS_LABELS, defaultLabelColor } from "./types";
 
 const ACTIVE_GROUPS: { status: TaskStatus; label: string }[] = [
   { status: "in_progress", label: "In Progress" },
@@ -20,9 +28,11 @@ export function App() {
   const [repos, setRepos] = useState<RepoView[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>("");
   const [epics, setEpics] = useState<EpicView[]>([]);
+  const [labels, setLabels] = useState<LabelView[]>([]);
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [nav, setNav] = useState<NavTarget>({ kind: "active" });
   const [agentOnly, setAgentOnly] = useState(false);
+  const [selectedLabel, setSelectedLabel] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
@@ -50,15 +60,18 @@ export function App() {
           setSelectedRepo(activeRepo);
         }
 
-        const [epicList, taskList] = await Promise.all([
+        const [epicList, labelList, taskList] = await Promise.all([
           api.listEpics(activeRepo || undefined),
+          api.listLabels(activeRepo || undefined),
           api.listTasks({
             repo: activeRepo || undefined,
             q: searchQuery || undefined,
+            label: selectedLabel || undefined,
             active_only: agentOnly,
           }),
         ]);
         setEpics(epicList);
+        setLabels(labelList);
         setTasks(taskList);
 
         if (selectedTask) {
@@ -73,12 +86,12 @@ export function App() {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRepo, searchQuery, agentOnly, selectedTask],
+    [selectedRepo, searchQuery, selectedLabel, agentOnly, selectedTask],
   );
 
   useEffect(() => {
     void refreshAll();
-  }, [selectedRepo, searchQuery, agentOnly]);
+  }, [selectedRepo, searchQuery, selectedLabel, agentOnly]);
 
   useEffect(() => {
     return api.subscribeEvents(
@@ -103,6 +116,34 @@ export function App() {
     }
     return { inbox, active, epics: epics.length, hold, done };
   }, [tasks, epics.length]);
+
+  const allRepoLabels = useMemo<LabelView[]>(
+    () => repos.flatMap((r) => r.labels ?? []),
+    [repos],
+  );
+
+  const labelColors = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const l of allRepoLabels) {
+      map[`${l.repo_id}:${l.name}`] = l.color;
+      map[l.name] = l.color;
+    }
+    for (const l of labels) {
+      map[`${l.repo_id}:${l.name}`] = l.color;
+      map[l.name] = l.color;
+    }
+    return map;
+  }, [allRepoLabels, labels]);
+
+  const filterLabelOptions = useMemo<{ name: string; count: number }[]>(() => {
+    const map = new Map<string, number>();
+    for (const l of labels) {
+      map.set(l.name, (map.get(l.name) ?? 0) + l.task_count);
+    }
+    return Array.from(map.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [labels]);
 
   const activeAgentCount = useMemo(
     () => tasks.filter((t) => t.active_agent !== null).length,
@@ -233,6 +274,7 @@ export function App() {
         selectedRepo={selectedRepo}
         onSelectRepo={(r) => {
           setSelectedRepo(r);
+          setSelectedLabel("");
           if (nav.kind === "epic") setNav({ kind: "active" });
         }}
         onOpenAttachRepo={() => setAttachRepoOpen(true)}
@@ -276,6 +318,25 @@ export function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
+              {nav.kind !== "epics" && (filterLabelOptions.length > 0 || selectedLabel) && (
+                <select
+                  className={`label-filter-select ${selectedLabel ? "active" : ""}`}
+                  aria-label="Filter by label"
+                  value={selectedLabel}
+                  onChange={(e) => setSelectedLabel(e.target.value)}
+                >
+                  <option value="">All labels</option>
+                  {filterLabelOptions.map((opt) => (
+                    <option key={opt.name} value={opt.name}>
+                      #{opt.name} ({opt.count})
+                    </option>
+                  ))}
+                  {selectedLabel &&
+                    !filterLabelOptions.some((opt) => opt.name === selectedLabel) && (
+                      <option value={selectedLabel}>#{selectedLabel}</option>
+                    )}
+                </select>
+              )}
               {nav.kind === "active" && (
                 <div className="seg">
                   <button
@@ -349,8 +410,12 @@ export function App() {
                           focused={t.id === focusedTaskId || t.id === selectedTask?.id}
                           showEpic
                           showRepo={selectedRepo === "all"}
+                          labelColors={labelColors}
                           onSelect={() => void openTask(t)}
                           onChangeStatus={(next) => void changeTaskStatus(t, next)}
+                          onClickLabel={(lbl) =>
+                            setSelectedLabel((cur) => (cur === lbl ? "" : lbl))
+                          }
                         />
                       ))}
                     </div>
@@ -376,6 +441,31 @@ export function App() {
                       <div>
                         <div className="triage-title">{t.title}</div>
                         {t.description && <div className="triage-desc">{t.description}</div>}
+                        {t.labels.length > 0 && (
+                          <div className="triage-labels">
+                            {t.labels.map((lbl) => (
+                              <button
+                                key={lbl}
+                                type="button"
+                                className="label-chip label-chip-btn"
+                                onClick={() =>
+                                  setSelectedLabel((cur) => (cur === lbl ? "" : lbl))
+                                }
+                              >
+                                <span
+                                  className="label-dot"
+                                  style={{
+                                    backgroundColor:
+                                      labelColors[`${t.repo_id}:${lbl}`] ??
+                                      labelColors[lbl] ??
+                                      defaultLabelColor(lbl),
+                                  }}
+                                />
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <PriorityGlyph priority={t.priority} />
                     </div>
@@ -471,8 +561,12 @@ export function App() {
                       focused={t.id === focusedTaskId || t.id === selectedTask?.id}
                       showEpic={nav.kind !== "epic"}
                       showRepo={selectedRepo === "all"}
+                      labelColors={labelColors}
                       onSelect={() => void openTask(t)}
                       onChangeStatus={(next) => void changeTaskStatus(t, next)}
+                      onClickLabel={(lbl) =>
+                        setSelectedLabel((cur) => (cur === lbl ? "" : lbl))
+                      }
                     />
                   ))}
                 </div>
@@ -485,6 +579,7 @@ export function App() {
       <TaskSheet
         task={selectedTask}
         epics={epics}
+        labels={allRepoLabels}
         onClose={() => setSelectedTask(null)}
         onPatch={async (patch) => {
           if (!selectedTask) return;
@@ -516,6 +611,7 @@ export function App() {
         defaultStatus={nav.kind === "inbox" ? "inbox" : "ready"}
         defaultEpicId={nav.kind === "epic" ? nav.epicId : undefined}
         epics={epics}
+        labels={allRepoLabels}
         onClose={() => setNewTaskOpen(false)}
         onCreate={async (input) => {
           await api.createTask(input);

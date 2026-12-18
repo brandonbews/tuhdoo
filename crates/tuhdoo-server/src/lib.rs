@@ -9,7 +9,7 @@ pub mod mcp;
 
 use axum::Router;
 use axum::middleware;
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use tokio::net::TcpListener;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
@@ -25,6 +25,11 @@ pub fn build_router(store: Store) -> Router {
         .route("/api/v1/repos", get(api::list_repos).post(api::attach_repo))
         .route("/api/v1/repos/{id}", patch(api::patch_repo))
         .route("/api/v1/repos/{id}/sync", post(api::sync_repo))
+        .route(
+            "/api/v1/labels",
+            get(api::list_labels).post(api::upsert_label),
+        )
+        .route("/api/v1/labels/{name}", delete(api::delete_label))
         .route("/api/v1/epics", get(api::list_epics).post(api::create_epic))
         .route(
             "/api/v1/epics/{id}",

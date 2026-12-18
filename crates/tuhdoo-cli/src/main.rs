@@ -65,6 +65,9 @@ enum Commands {
         /// Epic ULID or title
         #[arg(long, short = 'e')]
         epic: Option<String>,
+        /// Label(s) to tag the task with (repeatable or comma-separated, e.g. -l human,ops)
+        #[arg(long = "label", short = 'l', value_delimiter = ',')]
+        labels: Vec<String>,
         /// Repository path or slug (defaults to current working directory)
         #[arg(long)]
         repo: Option<String>,
@@ -265,6 +268,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             desc,
             priority,
             epic,
+            labels,
             repo,
             url,
         } => {
@@ -306,6 +310,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     "status": status,
                     "priority": prio,
                     "epic_id": resolved_epic,
+                    "labels": labels,
                 }));
             if let Some(ref tok) = token {
                 req = req.bearer_auth(tok);
@@ -343,6 +348,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                         epic_id,
                         blocked_reason: None,
                         blocked_by: Vec::new(),
+                        labels,
                     },
                 )
                 .map_err(|e| e.to_string())?;
@@ -368,13 +374,22 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             if dry_run {
                 println!(
-                    "Dry run ({source_ref}): {} events -> {} tasks, {} notes (no changes written)",
-                    report.events_read, report.tasks_imported, report.notes_imported
+                    "Dry run ({source_ref}): {} events -> {} tasks, {} notes, {} escalations, {} labels (no changes written)",
+                    report.events_read,
+                    report.tasks_imported,
+                    report.notes_imported,
+                    report.escalations_imported,
+                    report.labels_imported
                 );
             } else {
                 println!(
-                    "Imported {} tasks and {} notes from {} ({} v0 events)",
-                    report.tasks_imported, report.notes_imported, source_ref, report.events_read
+                    "Imported {} tasks, {} notes, {} escalations, and {} labels from {} ({} v0 events)",
+                    report.tasks_imported,
+                    report.notes_imported,
+                    report.escalations_imported,
+                    report.labels_imported,
+                    source_ref,
+                    report.events_read
                 );
                 println!(
                     "Run `tuhdoo repo sync` (or let the daemon push) to sync refs/tuhdoo/data."

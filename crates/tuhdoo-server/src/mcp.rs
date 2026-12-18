@@ -16,8 +16,8 @@ const SUPPORTED_PROTOCOL: &str = "2025-03-26";
 const SERVER_INSTRUCTIONS: &str = "\
 tuhdoo is a local-first task tracker backed by a hidden Git ref (refs/tuhdoo/data) — no UI or floating repo markdown files required. \
 Pass `repo` (any local repository path, worktree path, or registered slug); unknown local git repos auto-attach and fetch existing remote tasks on first touch. \
-Use `manage_repo` to list repos, attach explicitly, map a private ledger remote, or sync. \
-Use Epics (`upsert_epic`, `get_epic`, `add_note`) to store living Markdown project specs and decision logs, and Tasks (`list_tasks`, `create_task` with optional `blocked_by`, `update_task` with atomic CAS `expected_status`, `add_note`) to coordinate execution.";
+Use `manage_repo` to list repos (including each repo's label catalog), attach explicitly, map a private ledger remote, or sync. \
+Use Epics (`upsert_epic`, `get_epic`, `add_note`) to store living Markdown project specs and decision logs, and Tasks (`list_tasks` with optional `label`/`exclude_label`, `create_task` with optional `blocked_by` and `labels`, `update_task` with atomic CAS `expected_status`, `add_note`) to coordinate execution.";
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -195,6 +195,9 @@ async fn dispatch_tool(
                     None => None,
                 };
 
+            let labels = parse_string_or_array(args.get("label"));
+            let exclude_labels = parse_string_or_array(args.get("exclude_label"));
+
             let filter = TaskFilter {
                 repo_id,
                 statuses,
@@ -203,6 +206,8 @@ async fn dispatch_tool(
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned),
                 priority,
+                labels,
+                exclude_labels,
                 query: args
                     .get("query")
                     .and_then(Value::as_str)
@@ -283,6 +288,7 @@ async fn dispatch_tool(
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    labels: parse_string_or_array(args.get("labels")).unwrap_or_default(),
                 },
             )?;
             Ok(serde_json::to_value(detail)?)
@@ -388,6 +394,28 @@ async fn dispatch_tool(
                 }
             };
 
+            let labels = match args.get("labels") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => Some(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect(),
+                ),
+                Some(Value::String(s)) => Some(
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect(),
+                ),
+                Some(_) => {
+                    return Err(StoreError::InvalidInput(
+                        "labels must be an array of strings or comma-separated string".into(),
+                    ));
+                }
+            };
+
             let detail = store.update_task(
                 repo_opt.as_deref(),
                 id,
@@ -410,6 +438,7 @@ async fn dispatch_tool(
                             .map(ToOwned::to_owned)
                             .collect()
                     }),
+                    labels,
                     active_agent,
                     expected_status,
                     expected_active_agent,
@@ -606,7 +635,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "list_tasks",
-            "description": "List tasks filtered by repo, status, epic, priority, full-text query, or active agents.",
+            "description": "List tasks filtered by repo, status, epic, priority, labels, full-text query, or active agents.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -620,7 +649,21 @@ fn tool_definitions() -> Value {
                     },
                     "epic_id": { "type": "string" },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
-                    "query": { "type": "string", "description": "Full-text search across title, description, display ID, and notes." },
+                    "label": {
+                        "description": "Only return tasks carrying this label (string, comma-separated, or array).",
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } }
+                        ]
+                    },
+                    "exclude_label": {
+                        "description": "Exclude tasks carrying this label (string, comma-separated, or array).",
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } }
+                        ]
+                    },
+                    "query": { "type": "string", "description": "Full-text search across title, description, display ID, labels, and notes." },
                     "active_only": { "type": "boolean" }
                 }
             }
@@ -655,6 +698,11 @@ fn tool_definitions() -> Value {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Prerequisite task display IDs or ULIDs."
+                    },
+                    "labels": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Repo-scoped labels to tag this task with (auto-registered in repo label catalog)."
                     }
                 }
             }
@@ -675,6 +723,11 @@ fn tool_definitions() -> Value {
                     "epic_id": { "type": ["string", "null"] },
                     "blocked_reason": { "type": ["string", "null"] },
                     "blocked_by": { "type": "array", "items": { "type": "string" } },
+                    "labels": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Replace task labels with this list (empty array clears all labels)."
+                    },
                     "active_agent": { "type": ["string", "object", "null"], "description": "Agent name (e.g. 'claude'), full object, or null to release." },
                     "expected_status": { "type": "string", "enum": status_enum, "description": "CAS guard: fail if current status differs." },
                     "expected_active_agent": { "type": ["string", "null"], "description": "CAS guard: fail if current active agent name differs." }
@@ -751,6 +804,31 @@ fn tool_definitions() -> Value {
             }
         }
     ])
+}
+
+fn parse_string_or_array(v: Option<&Value>) -> Option<Vec<String>> {
+    match v {
+        Some(Value::String(s)) => {
+            let items: Vec<String> = s
+                .split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if items.is_empty() { None } else { Some(items) }
+        }
+        Some(Value::Array(arr)) => {
+            let items: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if items.is_empty() { None } else { Some(items) }
+        }
+        _ => None,
+    }
 }
 
 #[allow(dead_code)]

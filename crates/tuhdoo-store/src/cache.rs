@@ -4,9 +4,12 @@ use crate::error::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tuhdoo_core::{ActiveAgent, EntityId, EpicStatus, Note, Priority, RepoState, TaskStatus};
+use tuhdoo_core::{
+    ActiveAgent, EntityId, EpicStatus, Note, Priority, RepoState, TaskStatus, default_label_color,
+    normalize_labels,
+};
 
-const CACHE_SCHEMA_VERSION: &str = "1";
+const CACHE_SCHEMA_VERSION: &str = "2";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskFilter {
@@ -14,9 +17,19 @@ pub struct TaskFilter {
     pub statuses: Option<Vec<TaskStatus>>,
     pub epic_id: Option<String>,
     pub priority: Option<Priority>,
+    pub labels: Option<Vec<String>>,
+    pub exclude_labels: Option<Vec<String>>,
     pub query: Option<String>,
     pub active_only: bool,
     pub include_deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelView {
+    pub repo_id: String,
+    pub name: String,
+    pub color: String,
+    pub task_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +47,7 @@ pub struct TaskView {
     pub epic_color: Option<String>,
     pub blocked_reason: Option<String>,
     pub blocked_by: Vec<String>,
+    pub labels: Vec<String>,
     pub active_agent: Option<ActiveAgent>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -121,6 +135,8 @@ impl CacheDb {
         if current.as_deref() != Some(CACHE_SCHEMA_VERSION) {
             self.conn.execute_batch(
                 "DROP TABLE IF EXISTS tasks_fts;
+                 DROP TABLE IF EXISTS task_labels;
+                 DROP TABLE IF EXISTS repo_labels;
                  DROP TABLE IF EXISTS notes;
                  DROP TABLE IF EXISTS tasks;
                  DROP TABLE IF EXISTS epics;
@@ -131,6 +147,13 @@ impl CacheDb {
                      head_oid TEXT,
                      last_synced_at INTEGER,
                      last_error TEXT
+                 );
+
+                 CREATE TABLE repo_labels (
+                     repo_id TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     color TEXT NOT NULL,
+                     PRIMARY KEY (repo_id, name)
                  );
 
                  CREATE TABLE epics (
@@ -159,6 +182,7 @@ impl CacheDb {
                      epic_id TEXT,
                      blocked_reason TEXT,
                      blocked_by_json TEXT NOT NULL,
+                     labels_json TEXT NOT NULL,
                      active_agent_json TEXT,
                      created_at INTEGER NOT NULL,
                      updated_at INTEGER NOT NULL,
@@ -169,6 +193,14 @@ impl CacheDb {
                  CREATE INDEX idx_tasks_repo_status ON tasks (repo_id, status);
                  CREATE INDEX idx_tasks_repo_epic ON tasks (repo_id, epic_id);
                  CREATE INDEX idx_tasks_display_id ON tasks (repo_id, display_id COLLATE NOCASE);
+
+                 CREATE TABLE task_labels (
+                     repo_id TEXT NOT NULL,
+                     task_id TEXT NOT NULL,
+                     label TEXT NOT NULL,
+                     PRIMARY KEY (repo_id, task_id, label)
+                 );
+                 CREATE INDEX idx_task_labels_repo_label ON task_labels (repo_id, label);
 
                  CREATE TABLE notes (
                      repo_id TEXT NOT NULL,
@@ -188,6 +220,7 @@ impl CacheDb {
                      display_id,
                      title,
                      description,
+                     labels,
                      notes_text
                  );",
             )?;
@@ -208,9 +241,28 @@ impl CacheDb {
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM tasks_fts WHERE repo_id = ?1", params![repo_id])?;
+        tx.execute(
+            "DELETE FROM task_labels WHERE repo_id = ?1",
+            params![repo_id],
+        )?;
+        tx.execute(
+            "DELETE FROM repo_labels WHERE repo_id = ?1",
+            params![repo_id],
+        )?;
         tx.execute("DELETE FROM notes WHERE repo_id = ?1", params![repo_id])?;
         tx.execute("DELETE FROM tasks WHERE repo_id = ?1", params![repo_id])?;
         tx.execute("DELETE FROM epics WHERE repo_id = ?1", params![repo_id])?;
+
+        {
+            let mut label_stmt = tx.prepare(
+                "INSERT OR IGNORE INTO repo_labels (repo_id, name, color) VALUES (?1, ?2, ?3)",
+            )?;
+            for (name, def) in &state.meta.labels {
+                if !def.is_deleted() {
+                    label_stmt.execute(params![repo_id, name, def.color.value])?;
+                }
+            }
+        }
 
         {
             let mut stmt = tx.prepare(
@@ -257,13 +309,19 @@ impl CacheDb {
             let mut task_stmt = tx.prepare(
                 "INSERT INTO tasks (
                     repo_id, id, seq, display_id, title, description, status, priority,
-                    epic_id, blocked_reason, blocked_by_json, active_agent_json,
+                    epic_id, blocked_reason, blocked_by_json, labels_json, active_agent_json,
                     created_at, updated_at, closed_at, deleted_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            )?;
+            let mut task_label_stmt = tx.prepare(
+                "INSERT OR IGNORE INTO task_labels (repo_id, task_id, label) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut fallback_label_stmt = tx.prepare(
+                "INSERT OR IGNORE INTO repo_labels (repo_id, name, color) VALUES (?1, ?2, ?3)",
             )?;
             let mut fts_stmt = tx.prepare(
-                "INSERT INTO tasks_fts (repo_id, task_id, display_id, title, description, notes_text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO tasks_fts (repo_id, task_id, display_id, title, description, labels, notes_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
 
             for task in state.tasks.values() {
@@ -274,6 +332,7 @@ impl CacheDb {
                     .map(ToString::to_string)
                     .collect();
                 let blocked_by_json = serde_json::to_string(&blocked_by_strings)?;
+                let labels_json = serde_json::to_string(&task.labels.value)?;
                 let active_agent_json = task
                     .active_agent
                     .value
@@ -294,6 +353,7 @@ impl CacheDb {
                     task.epic_id.value.map(|e| e.to_string()),
                     task.blocked_reason.value,
                     blocked_by_json,
+                    labels_json,
                     active_agent_json,
                     task.created_at as i64,
                     task.updated_at() as i64,
@@ -301,6 +361,20 @@ impl CacheDb {
                     task.deleted_at.value.map(|v| v as i64),
                 ])?;
 
+                for label in &task.labels.value {
+                    task_label_stmt.execute(params![repo_id, id_str, label])?;
+                    if !task.is_deleted()
+                        && !state.meta.labels.get(label).is_some_and(|d| d.is_deleted())
+                    {
+                        fallback_label_stmt.execute(params![
+                            repo_id,
+                            label,
+                            default_label_color(label)
+                        ])?;
+                    }
+                }
+
+                let labels_text = task.labels.value.join(" ");
                 let notes_text = state
                     .notes
                     .get(&task.id)
@@ -317,6 +391,7 @@ impl CacheDb {
                     task.display_id.value,
                     task.title.value,
                     task.description.value,
+                    labels_text,
                     notes_text,
                 ])?;
             }
@@ -378,6 +453,37 @@ impl CacheDb {
             last_synced_at: None,
             last_error: None,
         }))
+    }
+
+    pub fn query_labels(&self, repo_id: Option<&str>) -> Result<Vec<LabelView>, StoreError> {
+        let mut sql = String::from(
+            "SELECT rl.repo_id, rl.name, rl.color,
+                    COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND t.deleted_at IS NULL THEN 1 ELSE 0 END), 0)
+             FROM repo_labels rl
+             LEFT JOIN task_labels tl ON tl.repo_id = rl.repo_id AND tl.label = rl.name
+             LEFT JOIN tasks t ON t.repo_id = tl.repo_id AND t.id = tl.task_id",
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(rid) = repo_id {
+            sql.push_str(" WHERE rl.repo_id = ?1");
+            values.push(rid.to_string().into());
+        }
+        sql.push_str(" GROUP BY rl.repo_id, rl.name ORDER BY rl.name ASC");
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            Ok(LabelView {
+                repo_id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                task_count: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn query_epics(&self, repo_id: Option<&str>) -> Result<Vec<EpicView>, StoreError> {
@@ -480,7 +586,7 @@ impl CacheDb {
         let mut sql = String::from(
             "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
                     t.status, t.priority, t.epic_id, e.title, e.color,
-                    t.blocked_reason, t.blocked_by_json, t.active_agent_json,
+                    t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
                     t.created_at, t.updated_at, t.closed_at,
                     (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
              FROM tasks t
@@ -531,6 +637,31 @@ impl CacheDb {
             values.push(i64::from(p.as_u8()).into());
             clauses.push(format!("t.priority = ?{}", values.len()));
         }
+        if let Some(labels) = &filter.labels
+            && !labels.is_empty()
+        {
+            let normalized = normalize_labels(labels);
+            if normalized.is_empty() {
+                clauses.push("0 = 1".to_string());
+            } else {
+                for label in normalized {
+                    values.push(label.into());
+                    clauses.push(format!(
+                        "EXISTS (SELECT 1 FROM task_labels tl WHERE tl.repo_id = t.repo_id AND tl.task_id = t.id AND tl.label = ?{})",
+                        values.len()
+                    ));
+                }
+            }
+        }
+        if let Some(exclude) = &filter.exclude_labels {
+            for label in normalize_labels(exclude) {
+                values.push(label.into());
+                clauses.push(format!(
+                    "NOT EXISTS (SELECT 1 FROM task_labels tl WHERE tl.repo_id = t.repo_id AND tl.task_id = t.id AND tl.label = ?{})",
+                    values.len()
+                ));
+            }
+        }
         if filter.active_only {
             clauses.push("t.active_agent_json IS NOT NULL".to_string());
         }
@@ -556,17 +687,22 @@ impl CacheDb {
         id_or_key: &str,
     ) -> Result<Option<TaskDetail>, StoreError> {
         let needle = id_or_key.trim();
+        let ulid_candidate = needle
+            .strip_prefix("tuh-")
+            .or_else(|| needle.strip_prefix("t-"))
+            .unwrap_or(needle);
         let mut sql = String::from(
             "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
                     t.status, t.priority, t.epic_id, e.title, e.color,
-                    t.blocked_reason, t.blocked_by_json, t.active_agent_json,
+                    t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
                     t.created_at, t.updated_at, t.closed_at,
                     (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
              FROM tasks t
              LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id
-             WHERE t.deleted_at IS NULL AND (t.id = ?1 OR t.display_id = ?1 COLLATE NOCASE)",
+             WHERE t.deleted_at IS NULL AND (t.id = ?1 OR t.id = ?2 OR t.display_id = ?1 COLLATE NOCASE)",
         );
-        let mut values: Vec<rusqlite::types::Value> = vec![needle.to_string().into()];
+        let mut values: Vec<rusqlite::types::Value> =
+            vec![needle.to_string().into(), ulid_candidate.to_string().into()];
         if let Some(rid) = repo_id {
             values.push(rid.to_string().into());
             sql.push_str(&format!(" AND t.repo_id = ?{}", values.len()));
@@ -616,9 +752,11 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
     let status_s: String = r.get(6)?;
     let prio_opt: Option<i64> = r.get(7)?;
     let blocked_by_json: String = r.get(12)?;
-    let active_agent_json: Option<String> = r.get(13)?;
+    let labels_json: String = r.get(13)?;
+    let active_agent_json: Option<String> = r.get(14)?;
 
     let blocked_by: Vec<String> = serde_json::from_str(&blocked_by_json).unwrap_or_default();
+    let labels: Vec<String> = serde_json::from_str(&labels_json).unwrap_or_default();
     let active_agent: Option<ActiveAgent> = active_agent_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
@@ -637,11 +775,12 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
         epic_color: r.get(10)?,
         blocked_reason: r.get(11)?,
         blocked_by,
+        labels,
         active_agent,
-        created_at: r.get::<_, i64>(14)? as u64,
-        updated_at: r.get::<_, i64>(15)? as u64,
-        closed_at: r.get::<_, Option<i64>>(16)?.map(|v| v as u64),
-        note_count: r.get::<_, i64>(17)? as u64,
+        created_at: r.get::<_, i64>(15)? as u64,
+        updated_at: r.get::<_, i64>(16)? as u64,
+        closed_at: r.get::<_, Option<i64>>(17)?.map(|v| v as u64),
+        note_count: r.get::<_, i64>(18)? as u64,
     })
 }
 

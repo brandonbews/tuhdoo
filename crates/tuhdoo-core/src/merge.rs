@@ -2,7 +2,9 @@
 
 use crate::SCHEMA_VERSION;
 use crate::hlc::{Hlc, Lww};
-use crate::model::{EntityId, Epic, Meta, Note, RepoState, Task, format_display_id};
+use crate::model::{
+    EntityId, Epic, LabelDef, Meta, Note, RepoState, Task, format_display_id, normalize_labels,
+};
 use std::collections::BTreeMap;
 
 /// Merge two `Meta` headers deterministically (commutative, associative, idempotent).
@@ -12,10 +14,31 @@ pub fn merge_meta(a: &Meta, b: &Meta) -> Meta {
     } else {
         b.prefix.clone()
     };
+    let mut labels: BTreeMap<String, LabelDef> = BTreeMap::new();
+    for (k, v) in &a.labels {
+        labels.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &b.labels {
+        match labels.get(k) {
+            Some(existing) => {
+                labels.insert(
+                    k.clone(),
+                    LabelDef {
+                        color: existing.color.merge(&v.color),
+                        deleted_at: existing.deleted_at.merge(&v.deleted_at),
+                    },
+                );
+            }
+            None => {
+                labels.insert(k.clone(), v.clone());
+            }
+        }
+    }
     Meta {
         schema_version: a.schema_version.max(b.schema_version).max(SCHEMA_VERSION),
         prefix,
         next_seq: a.next_seq.max(b.next_seq).max(1),
+        labels,
     }
 }
 
@@ -67,6 +90,8 @@ pub fn merge_task(base: Option<&Task>, a: &Task, b: &Task, conflict_notes: &mut 
     blocked_by.value.sort();
     blocked_by.value.dedup();
 
+    let labels = canonicalize_labels(&a.labels).merge(&canonicalize_labels(&b.labels));
+
     Task {
         id: a.id,
         created_at: a.created_at.min(b.created_at),
@@ -79,6 +104,7 @@ pub fn merge_task(base: Option<&Task>, a: &Task, b: &Task, conflict_notes: &mut 
         epic_id: a.epic_id.merge(&b.epic_id),
         blocked_reason: a.blocked_reason.merge(&b.blocked_reason),
         blocked_by,
+        labels,
         active_agent: a.active_agent.merge(&b.active_agent),
         closed_at: a.closed_at.merge(&b.closed_at),
         deleted_at: a.deleted_at.merge(&b.deleted_at),
@@ -140,6 +166,7 @@ pub fn merge_states(base: Option<&RepoState>, left: &RepoState, right: &RepoStat
     for (&id, task) in &left.tasks {
         let mut normalized = task.clone();
         normalized.blocked_by = canonicalize_blocked_by(&normalized.blocked_by);
+        normalized.labels = canonicalize_labels(&normalized.labels);
         tasks.insert(id, normalized);
     }
     for (&id, right_task) in &right.tasks {
@@ -152,6 +179,7 @@ pub fn merge_states(base: Option<&RepoState>, left: &RepoState, right: &RepoStat
             None => {
                 let mut normalized = right_task.clone();
                 normalized.blocked_by = canonicalize_blocked_by(&normalized.blocked_by);
+                normalized.labels = canonicalize_labels(&normalized.labels);
                 tasks.insert(id, normalized);
             }
         }
@@ -194,6 +222,10 @@ fn canonicalize_blocked_by(field: &Lww<Vec<EntityId>>) -> Lww<Vec<EntityId>> {
     v.sort();
     v.dedup();
     Lww::new(v, field.ts.clone())
+}
+
+fn canonicalize_labels(field: &Lww<Vec<String>>) -> Lww<Vec<String>> {
+    Lww::new(normalize_labels(&field.value), field.ts.clone())
 }
 
 /// Resolve any duplicate `seq` numbers produced by concurrent offline task creation.

@@ -11,14 +11,14 @@ tuhdoo is designed so the Web App is 100% optional. Coding agents have everythin
 
 | Tool | Purpose |
 |---|---|
-| `manage_repo` | `list` registered repos, `attach` a local path, `map_ledger` / `unmap_ledger` a private ledger remote, or force `sync`. |
+| `manage_repo` | `list` registered repos (including each repo's label catalog), `attach` a local path, `map_ledger` / `unmap_ledger` a private ledger remote, or force `sync`. |
 | `list_epics` | List epics with live task completion counts (`done_count` / `total_count` / `active_count`). |
 | `get_epic` | Read an epic by ULID or title, including its full Markdown spec, chronological decision notes, and child tasks. |
 | `upsert_epic` | Create a new epic or update its Markdown spec, status (`planned`, `active`, `paused`, `completed`), priority, or color. |
-| `list_tasks` | Filter tasks by `repo`, `status`, `epic_id`, `priority`, `active_only`, or full-text `query` (SQLite FTS5). |
+| `list_tasks` | Filter tasks by `repo`, `status`, `epic_id`, `priority`, `label`, `exclude_label`, `active_only`, or full-text `query` (SQLite FTS5). |
 | `get_task` | Read a task by ULID or display ID (e.g. `TUH-14`) along with all chronological notes. |
-| `create_task` | Create a task (`inbox` by default, or `ready` / `on_hold`), optionally linked to an epic and `blocked_by` prerequisite IDs. |
-| `update_task` | Atomically update status, priority, epic, title, description, `blocked_reason`, `blocked_by`, or `active_agent` — with optional compare-and-set guards (`expected_status`, `expected_active_agent`). |
+| `create_task` | Create a task (`inbox` by default, or `ready` / `on_hold`), optionally linked to an epic, `labels`, and `blocked_by` prerequisite IDs. |
+| `update_task` | Atomically update status, priority, epic, `labels`, title, description, `blocked_reason`, `blocked_by`, or `active_agent` — with optional compare-and-set guards (`expected_status`, `expected_active_agent`). |
 | `add_note` | Append an immutable progress update, decision, or PR/commit link to any task or epic. |
 
 ## Planning without floating Markdown files

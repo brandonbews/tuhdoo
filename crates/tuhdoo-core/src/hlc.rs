@@ -119,6 +119,12 @@ impl<T> Lww<T> {
     }
 }
 
+impl<T: Default> Default for Lww<T> {
+    fn default() -> Self {
+        Self::new(T::default(), Hlc::zero())
+    }
+}
+
 impl<T: Clone + Ord> Lww<T> {
     /// Deterministic, commutative, associative, and idempotent LWW merge.
     ///
