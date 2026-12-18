@@ -18,6 +18,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tuhdoo-core.workspace = true
+tuhdoo-git.workspace = true
 tuhdoo-server.workspace = true
 tuhdoo-store.workspace = true
 
