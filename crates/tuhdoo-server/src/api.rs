@@ -1,19 +1,22 @@
 //! REST API (`/api/v1/*`) and Server-Sent Events (`/api/v1/events`).
 
 use crate::error::ApiError;
+use crate::run_blocking;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tuhdoo_core::{ActiveAgent, DATA_REF, EpicStatus, Note, Priority, SCHEMA_VERSION, TaskStatus};
 use tuhdoo_store::{
-    CreateTaskInput, EpicDetail, EpicView, LabelView, RepoView, Store, StoreError, TaskDetail,
-    TaskFilter, TaskView, UpdateTaskInput, UpsertEpicInput,
+    CreateTaskInput, EpicDetail, EpicView, LabelView, RepoView, Store, StoreError, StoreEvent,
+    TaskDetail, TaskFilter, TaskView, UpdateTaskInput, UpsertEpicInput,
 };
 
 /// Deserialize an explicitly present JSON field (including `null`) as `Some(...)`,
@@ -36,7 +39,8 @@ pub async fn health() -> Json<Value> {
 }
 
 pub async fn list_repos(State(store): State<Store>) -> Result<Json<Vec<RepoView>>, ApiError> {
-    Ok(Json(store.list_repos()?))
+    let repos = run_blocking(move || store.list_repos()).await?;
+    Ok(Json(repos))
 }
 
 #[derive(Deserialize)]
@@ -48,7 +52,7 @@ pub async fn attach_repo(
     State(store): State<Store>,
     Json(body): Json<AttachRepoBody>,
 ) -> Result<Json<RepoView>, ApiError> {
-    let view = store.ensure_repo_by_path_or_remote(&body.path)?;
+    let view = run_blocking(move || store.ensure_repo_by_path_or_remote(&body.path)).await?;
     Ok(Json(view))
 }
 
@@ -63,10 +67,15 @@ pub async fn patch_repo(
     Path(id): Path<String>,
     Json(body): Json<PatchRepoBody>,
 ) -> Result<Json<RepoView>, ApiError> {
-    if let Some(ledger) = body.ledger_remote {
-        return Ok(Json(store.set_ledger_mapping(&id, ledger)?));
-    }
-    Ok(Json(store.get_repo_view(&id)?))
+    let view = run_blocking(move || {
+        if let Some(ledger) = body.ledger_remote {
+            store.set_ledger_mapping(&id, ledger)
+        } else {
+            store.get_repo_view(&id)
+        }
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 pub async fn sync_repo(
@@ -82,24 +91,73 @@ pub async fn sync_repo(
 }
 
 #[derive(Deserialize)]
+pub struct ImportV0Body {
+    #[serde(default)]
+    pub source: Option<String>,
+    pub source_ref: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+pub async fn import_v0(
+    State(store): State<Store>,
+    Path(id): Path<String>,
+    Json(body): Json<ImportV0Body>,
+) -> Result<Json<Value>, ApiError> {
+    let source_ref = body.source_ref.trim().to_string();
+    if source_ref.is_empty() {
+        return Err(StoreError::InvalidInput("`source_ref` cannot be empty".into()).into());
+    }
+    let source_path = body
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let dry_run = body.dry_run;
+
+    let report =
+        run_blocking(move || store.import_v0(&id, source_path.as_deref(), &source_ref, dry_run))
+            .await?;
+
+    Ok(Json(json!({
+        "events_read": report.events_read,
+        "tasks_imported": report.tasks_imported,
+        "notes_imported": report.notes_imported,
+        "escalations_imported": report.escalations_imported,
+        "labels_imported": report.labels_imported,
+    })))
+}
+
+#[derive(Deserialize)]
 pub struct RepoQuery {
     pub repo: Option<String>,
+}
+
+fn resolve_optional_query_repo(
+    store: &Store,
+    raw: Option<&str>,
+    allow_all: bool,
+) -> Result<Option<String>, StoreError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if allow_all && trimmed.eq_ignore_ascii_case("all") {
+        return Ok(None);
+    }
+    store.resolve_repo_id(trimmed).map(Some)
 }
 
 pub async fn list_labels(
     State(store): State<Store>,
     Query(q): Query<RepoQuery>,
 ) -> Result<Json<Vec<LabelView>>, ApiError> {
-    let repo_id = match q
-        .repo
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
-    {
-        Some(r) => Some(store.resolve_repo_id(r)?),
-        None => None,
-    };
-    Ok(Json(store.list_labels(repo_id.as_deref())?))
+    let labels = run_blocking(move || {
+        let repo_id = resolve_optional_query_repo(&store, q.repo.as_deref(), true)?;
+        store.list_labels(repo_id.as_deref())
+    })
+    .await?;
+    Ok(Json(labels))
 }
 
 #[derive(Deserialize)]
@@ -114,7 +172,9 @@ pub async fn upsert_label(
     State(store): State<Store>,
     Json(body): Json<UpsertLabelBody>,
 ) -> Result<Json<LabelView>, ApiError> {
-    let view = store.upsert_label(&body.repo, &body.name, body.color.as_deref())?;
+    let view =
+        run_blocking(move || store.upsert_label(&body.repo, &body.name, body.color.as_deref()))
+            .await?;
     Ok(Json(view))
 }
 
@@ -128,8 +188,9 @@ pub async fn delete_label(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
         .ok_or_else(|| StoreError::InvalidInput("`repo` query parameter is required".into()))?;
-    store.delete_label(repo, &name)?;
+    run_blocking(move || store.delete_label(&repo, &name)).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -137,16 +198,12 @@ pub async fn list_epics(
     State(store): State<Store>,
     Query(q): Query<RepoQuery>,
 ) -> Result<Json<Vec<EpicView>>, ApiError> {
-    let repo_id = match q
-        .repo
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
-    {
-        Some(r) => Some(store.resolve_repo_id(r)?),
-        None => None,
-    };
-    Ok(Json(store.list_epics(repo_id.as_deref())?))
+    let epics = run_blocking(move || {
+        let repo_id = resolve_optional_query_repo(&store, q.repo.as_deref(), true)?;
+        store.list_epics(repo_id.as_deref())
+    })
+    .await?;
+    Ok(Json(epics))
 }
 
 pub async fn get_epic(
@@ -154,13 +211,13 @@ pub async fn get_epic(
     Path(id): Path<String>,
     Query(q): Query<RepoQuery>,
 ) -> Result<Json<EpicDetail>, ApiError> {
-    let repo_id = match q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(r) => Some(store.resolve_repo_id(r)?),
-        None => None,
-    };
-    let detail = store
-        .get_epic(repo_id.as_deref(), &id)?
-        .ok_or_else(|| StoreError::EpicNotFound(id))?;
+    let detail = run_blocking(move || {
+        let repo_id = resolve_optional_query_repo(&store, q.repo.as_deref(), false)?;
+        store
+            .get_epic(repo_id.as_deref(), &id)?
+            .ok_or_else(|| StoreError::EpicNotFound(id))
+    })
+    .await?;
     Ok(Json(detail))
 }
 
@@ -182,17 +239,20 @@ pub async fn create_epic(
     State(store): State<Store>,
     Json(body): Json<CreateEpicBody>,
 ) -> Result<Json<EpicView>, ApiError> {
-    let view = store.upsert_epic(
-        &body.repo,
-        UpsertEpicInput {
-            id: None,
-            title: Some(body.title),
-            description: body.description,
-            status: body.status,
-            priority: body.priority.map(Some),
-            color: body.color.map(Some),
-        },
-    )?;
+    let view = run_blocking(move || {
+        store.upsert_epic(
+            &body.repo,
+            UpsertEpicInput {
+                id: None,
+                title: Some(body.title),
+                description: body.description,
+                status: body.status,
+                priority: body.priority.map(Some),
+                color: body.color.map(Some),
+            },
+        )
+    })
+    .await?;
     Ok(Json(view))
 }
 
@@ -216,17 +276,20 @@ pub async fn patch_epic(
     Path(id): Path<String>,
     Json(body): Json<PatchEpicBody>,
 ) -> Result<Json<EpicView>, ApiError> {
-    let view = store.upsert_epic(
-        &body.repo,
-        UpsertEpicInput {
-            id: Some(id),
-            title: body.title,
-            description: body.description,
-            status: body.status,
-            priority: body.priority,
-            color: body.color,
-        },
-    )?;
+    let view = run_blocking(move || {
+        store.upsert_epic(
+            &body.repo,
+            UpsertEpicInput {
+                id: Some(id),
+                title: body.title,
+                description: body.description,
+                status: body.status,
+                priority: body.priority,
+                color: body.color,
+            },
+        )
+    })
+    .await?;
     Ok(Json(view))
 }
 
@@ -250,16 +313,6 @@ pub async fn list_tasks(
     State(store): State<Store>,
     Query(q): Query<TasksQuery>,
 ) -> Result<Json<Vec<TaskView>>, ApiError> {
-    let repo_id = match q
-        .repo
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "all")
-    {
-        Some(r) => Some(store.resolve_repo_id(r)?),
-        None => None,
-    };
-
     let statuses = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let mut parsed = Vec::new();
@@ -281,19 +334,28 @@ pub async fn list_tasks(
 
     let labels = parse_csv_list(q.label.as_deref());
     let exclude_labels = parse_csv_list(q.exclude_label.as_deref());
+    let repo_raw = q.repo;
+    let epic_id = q.epic_id.filter(|s| !s.trim().is_empty());
+    let query = q.q;
+    let active_only = q.active_only;
 
-    let filter = TaskFilter {
-        repo_id,
-        statuses,
-        epic_id: q.epic_id.filter(|s| !s.trim().is_empty()),
-        priority,
-        labels,
-        exclude_labels,
-        query: q.q,
-        active_only: q.active_only,
-        include_deleted: false,
-    };
-    Ok(Json(store.list_tasks(&filter)?))
+    let tasks = run_blocking(move || {
+        let repo_id = resolve_optional_query_repo(&store, repo_raw.as_deref(), true)?;
+        let filter = TaskFilter {
+            repo_id,
+            statuses,
+            epic_id,
+            priority,
+            labels,
+            exclude_labels,
+            query,
+            active_only,
+            include_deleted: false,
+        };
+        store.list_tasks(&filter)
+    })
+    .await?;
+    Ok(Json(tasks))
 }
 
 #[derive(Deserialize)]
@@ -320,19 +382,22 @@ pub async fn create_task(
     State(store): State<Store>,
     Json(body): Json<CreateTaskBody>,
 ) -> Result<Json<TaskDetail>, ApiError> {
-    let detail = store.create_task(
-        &body.repo,
-        CreateTaskInput {
-            title: body.title,
-            description: body.description,
-            status: body.status,
-            priority: body.priority,
-            epic_id: body.epic_id,
-            blocked_reason: body.blocked_reason,
-            blocked_by: body.blocked_by,
-            labels: body.labels,
-        },
-    )?;
+    let detail = run_blocking(move || {
+        store.create_task(
+            &body.repo,
+            CreateTaskInput {
+                title: body.title,
+                description: body.description,
+                status: body.status,
+                priority: body.priority,
+                epic_id: body.epic_id,
+                blocked_reason: body.blocked_reason,
+                blocked_by: body.blocked_by,
+                labels: body.labels,
+            },
+        )
+    })
+    .await?;
     Ok(Json(detail))
 }
 
@@ -341,13 +406,13 @@ pub async fn get_task(
     Path(id): Path<String>,
     Query(q): Query<RepoQuery>,
 ) -> Result<Json<TaskDetail>, ApiError> {
-    let repo_id = match q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(r) => Some(store.resolve_repo_id(r)?),
-        None => None,
-    };
-    let detail = store
-        .get_task(repo_id.as_deref(), &id)?
-        .ok_or_else(|| StoreError::TaskNotFound(id))?;
+    let detail = run_blocking(move || {
+        let repo_id = resolve_optional_query_repo(&store, q.repo.as_deref(), false)?;
+        store
+            .get_task(repo_id.as_deref(), &id)?
+            .ok_or_else(|| StoreError::TaskNotFound(id))
+    })
+    .await?;
     Ok(Json(detail))
 }
 
@@ -384,23 +449,26 @@ pub async fn patch_task(
     Path(id): Path<String>,
     Json(body): Json<PatchTaskBody>,
 ) -> Result<Json<TaskDetail>, ApiError> {
-    let detail = store.update_task(
-        body.repo.as_deref(),
-        &id,
-        UpdateTaskInput {
-            title: body.title,
-            description: body.description,
-            status: body.status,
-            priority: body.priority,
-            epic_id: body.epic_id,
-            blocked_reason: body.blocked_reason,
-            blocked_by: body.blocked_by,
-            labels: body.labels,
-            active_agent: body.active_agent,
-            expected_status: body.expected_status,
-            expected_active_agent: body.expected_active_agent,
-        },
-    )?;
+    let detail = run_blocking(move || {
+        store.update_task(
+            body.repo.as_deref(),
+            &id,
+            UpdateTaskInput {
+                title: body.title,
+                description: body.description,
+                status: body.status,
+                priority: body.priority,
+                epic_id: body.epic_id,
+                blocked_reason: body.blocked_reason,
+                blocked_by: body.blocked_by,
+                labels: body.labels,
+                active_agent: body.active_agent,
+                expected_status: body.expected_status,
+                expected_active_agent: body.expected_active_agent,
+            },
+        )
+    })
+    .await?;
     Ok(Json(detail))
 }
 
@@ -421,20 +489,30 @@ pub async fn add_note(
     Json(body): Json<AddNoteBody>,
 ) -> Result<Json<Note>, ApiError> {
     let actor = body.actor.unwrap_or_else(|| "you".to_string());
-    let note = store.add_note(body.repo.as_deref(), &id, actor, body.is_agent, body.body)?;
+    let note = run_blocking(move || {
+        store.add_note(body.repo.as_deref(), &id, actor, body.is_agent, body.body)
+    })
+    .await?;
     Ok(Json(note))
 }
 
 pub async fn events_sse(
     State(store): State<Store>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    let rx = store.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
-        Ok(ev) => {
-            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().event("update").data(data)))
-        }
-        Err(_) => None,
+    sse_from_receiver(store.subscribe())
+}
+
+fn sse_from_receiver(
+    rx: tokio::sync::broadcast::Receiver<StoreEvent>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let stream = BroadcastStream::new(rx).map(|item| {
+        let data = match item {
+            Ok(ev) => serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string()),
+            Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+                json!({ "type": "resync", "skipped": skipped }).to_string()
+            }
+        };
+        Ok(Event::default().event("update").data(data))
     });
 
     Sse::new(stream).keep_alive(
@@ -468,5 +546,36 @@ pub(crate) fn parse_task_status_strict(raw: &str) -> Result<TaskStatus, StoreErr
         "done" => Ok(TaskStatus::Done),
         "cancelled" => Ok(TaskStatus::Cancelled),
         other => Err(StoreError::InvalidInput(format!("unknown status: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn sse_emits_resync_event_on_broadcast_lag() {
+        let (tx, rx) = tokio::sync::broadcast::channel::<StoreEvent>(1);
+        for i in 0..5 {
+            let _ = tx.send(StoreEvent::RepoUpdated {
+                repo_id: format!("repo-{i}"),
+            });
+        }
+        drop(tx);
+
+        let resp = sse_from_receiver(rx).into_response();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+
+        let data_line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("expected SSE data line for lagged resync");
+        let payload: Value = serde_json::from_str(data_line).unwrap();
+        assert!(text.contains("event: update"));
+        assert_eq!(payload["type"], "resync");
+        assert_eq!(payload["skipped"], 4);
     }
 }
