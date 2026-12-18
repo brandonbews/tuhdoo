@@ -23,11 +23,13 @@ const devHosts =
 export default defineConfig({
   site: ORIGIN,
   output: "static",
-  // Pages build to /docs/joining.html, which Cloudflare Pages serves at
-  // /docs/joining with a 200 (and redirects /docs/joining/ and
-  // /docs/joining.html there). The canonical URLs have no trailing slash;
+  // Pages build to /docs/getting-started.html, which Cloudflare Pages serves at
+  // /docs/getting-started with a 200 (and redirects /docs/getting-started/ and
+  // /docs/getting-started.html there). The canonical URLs have no trailing slash;
   // 'never' makes the dev server agree.
-  build: { format: "file" },
+  // `inlineStylesheets: "never"` keeps every stylesheet external so the site's
+  // strict `style-src 'self'` CSP in public/_headers never blocks a <style> tag.
+  build: { format: "file", inlineStylesheets: "never" },
   trailingSlash: "never",
   // Astro 7 defaults to 'jsx', which drops the space between inline elements
   // on separate lines. true removes whitespace only where HTML would ignore

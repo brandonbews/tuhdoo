@@ -19,7 +19,7 @@ Instead of a regular branch under `refs/heads/*`, tuhdoo commits into a custom G
 ## Object layout inside the ref
 
 ```text
-meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15 }
+meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, labels: { ... } }
 epics/<ulid>.json          # Per-field HLC-stamped JSON
 tasks/<ulid>.json          # Per-field HLC-stamped JSON
 notes/<entity_ulid>.jsonl  # Append-only JSONL, merged by note ID set-union
@@ -41,7 +41,7 @@ If two machines edit offline and diverge:
 
 ## Disposable SQLite read cache
 
-For instant filtering, epic progress counts, multi-repo views, and full-text search (FTS5 across titles, descriptions, display IDs, and notes), the daemon maintains a local WAL-mode SQLite index (`cache.db`). It is strictly a cache: delete it anytime and tuhdoo rebuilds it cleanly from `refs/tuhdoo/data` on startup.
+For instant filtering, epic progress counts, multi-repo views, and full-text search (FTS5 across titles, descriptions, display IDs, labels, and notes), the daemon maintains a local WAL-mode SQLite index (`cache.db`). It is strictly a cache: delete it anytime and tuhdoo rebuilds it cleanly from `refs/tuhdoo/data` on startup.
 
 ## Private-ledger redirects
 

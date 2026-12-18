@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -15,13 +18,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
+      - uses: Swatinem/rust-cache@v2
 
       - uses: pnpm/action-setup@v4
         with:
           version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Install web dependencies
         run: pnpm --dir web install --frozen-lockfile

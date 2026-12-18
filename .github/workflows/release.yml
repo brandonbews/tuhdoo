@@ -6,10 +6,27 @@ on:
       - "v[0-9]*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify release tag matches Cargo.toml version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          cargo_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [[ "$tag_version" != "$cargo_version" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} (version ${tag_version}) does not match Cargo.toml workspace.package.version (${cargo_version})" >&2
+            exit 1
+          fi
+          echo "Verified tag ${GITHUB_REF_NAME} matches Cargo.toml version ${cargo_version}"
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -22,11 +39,11 @@ jobs:
             target: x86_64-apple-darwin
             asset_os: darwin
             asset_arch: amd64
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset_os: linux
             asset_arch: amd64
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             asset_os: linux
             asset_arch: arm64
@@ -71,6 +88,8 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 

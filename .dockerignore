@@ -1,0 +1,11 @@
+.git
+target
+bin
+**/node_modules
+web/dist
+site
+internal-docs
+CLAUDE.local.md
+.claude
+.DS_Store
+Thumbs.db

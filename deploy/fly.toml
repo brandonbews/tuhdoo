@@ -1,16 +1,17 @@
 # Fly.io deployment template for hosted tuhdoo daemon mode.
 #
-# Quick deploy:
+# Quick deploy (run from the repository root):
 #   fly apps create <your-app-name>
-#   fly volumes create tuhdoo_data --size 1 --region <region>
-#   fly secrets set TUHDOO_AUTH_TOKEN="$(openssl rand -hex 32)"
-#   fly deploy --config deploy/fly.toml
-
-app = "tuhdoo-hosted"
+#   fly volumes create tuhdoo_data --size 1 --region <region> --app <your-app-name>
+#   fly secrets set TUHDOO_AUTH_TOKEN="$(openssl rand -hex 32)" --app <your-app-name>
+#   fly deploy . --config deploy/fly.toml --app <your-app-name>
+#
+# Or uncomment `app` below to omit `--app` on each command.
+# app = "<your-app-name>"
 primary_region = "sea"
 
 [build]
-  dockerfile = "../Dockerfile"
+  dockerfile = "Dockerfile"
 
 [env]
   PORT = "7420"

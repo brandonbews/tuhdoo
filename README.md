@@ -57,4 +57,4 @@ make check    # Rust fmt, clippy (-D warnings), cargo test, web typecheck/build,
 make release  # Builds web/dist, embeds it into target/release/tuhdoo, copies to bin/tuhdoo
 ```
 
-> tuhdoo v1 (Go daemon, TUI, and visible `refs/heads/tuhdoo` branch) is archived on the `v1` branch and `v1-archive` tag.
+> tuhdoo v0 (Go daemon, TUI, and visible `refs/heads/tuhdoo` branch) is archived on the `v0` branch and `archive-v0` tag.

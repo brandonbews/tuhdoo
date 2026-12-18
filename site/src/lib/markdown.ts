@@ -9,8 +9,7 @@
 // Content is parsed as GFM, never MDX: anything that renders on GitHub
 // renders here. Raw HTML in a doc is dropped (remark-rehype's default).
 // rehype-slug uses github-slugger, so heading anchors match GitHub's slug
-// rules exactly (e.g. "## For the repo admin: branch protection and CI" →
-// #for-the-repo-admin-branch-protection-and-ci).
+// rules exactly (e.g. "## Web App & Tailscale" → #web-app--tailscale).
 //
 // The output is an HTML string, placed into the page with set:html. It runs
 // at build time only; no JavaScript reaches the browser.
@@ -30,11 +29,11 @@ import { SKIP, visit } from "unist-util-visit";
 // Step one: rewrite relative .md links into site routes.
 //
 // Handled cases (relative to the directory of the doc being rendered):
-//   joining.md                          → /docs/joining
-//   recipes/README.md                   → /docs/recipes
-//   recipes/trunk-based-pr-flow.md      → /docs/recipes/trunk-based-pr-flow
-//   ../agent-protocol.md#the-loop       → /docs/agent-protocol#the-loop  (anchor kept)
-//   README.md (from recipes/)           → /docs/recipes
+//   getting-started.md                   → /docs/getting-started
+//   sub/README.md                        → /docs/sub
+//   sub/page.md                          → /docs/sub/page
+//   ../agent-workflow.md#the-nine-mcp-tools → /docs/agent-workflow#the-nine-mcp-tools (anchor kept)
+//   README.md (from sub/)                → /docs/sub
 //   #anchor-only, /absolute, https://…  → untouched
 //   relative links that are not .md, or that escape docs/ → untouched
 function remarkRewriteMdLinks(options: { docDir: string }) {
@@ -75,7 +74,7 @@ export function rewriteMdLink(url: string, docDir: string): string {
 //   links       a                → rel="noopener" unless the href starts with / or #
 //   images      img              → loading="lazy", alt="" when the doc gave none
 //   checkboxes  input            → disabled and readonly (GFM task lists)
-//   table cells th td            → align="…" becomes style="text-align:…"
+//   table cells th td            → align="…" becomes data-align="…"
 //   code blocks pre              → wrapped in <div class="codeblock" data-lang="…">
 //   tables      table            → wrapped in <div class="table-scroll">
 function rehypeDocElements() {
@@ -124,10 +123,10 @@ function rehypeDocElements() {
         return;
       }
 
-      // An inline style beats the stylesheet's text-align: left, so a
-      // column aligned in the markdown (|:---:|) stays aligned.
+      // A data-align attribute (styled in global.css) avoids inline styles so
+      // the site's strict `style-src 'self'` CSP still allows aligned columns.
       if ((tag === "th" || tag === "td") && node.properties.align) {
-        node.properties.style = `text-align:${node.properties.align}`;
+        node.properties.dataAlign = node.properties.align;
         delete node.properties.align;
       }
     });
