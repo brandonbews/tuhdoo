@@ -1,4 +1,4 @@
-# tuhdoo (v2)
+# tuhdoo
 
 Local-first task tracker and MCP daemon backed by a hidden Git ref (`refs/tuhdoo/data`). One Rust binary (`crates/tuhdoo-cli`) embeds the Web App (`web/`), serves the REST/SSE API and Streamable HTTP MCP (`/mcp`), and syncs per-entity JSON + HLC records directly into Git without worktrees. `site/` is the zero-JS Astro marketing & docs site rendering `docs/`.
 
@@ -19,6 +19,6 @@ Local-first task tracker and MCP daemon backed by a hidden Git ref (`refs/tuhdoo
 - `crates/tuhdoo-git`: Zero-worktree Git object plumbing for `refs/tuhdoo/data`, worktree dedup, bare mirrors, and background sync.
 - `crates/tuhdoo-store`: Disposable SQLite query cache (WAL + FTS5) and daemon config/repo registry.
 - `crates/tuhdoo-server`: Axum HTTP server (REST + SSE + 9-tool Streamable HTTP MCP + `rust-embed` UI).
-- `crates/tuhdoo-cli`: Single `tuhdoo` CLI entrypoint (`serve`, `service`, `open`, `add`, `repo`, `mcp`, `info`).
+- `crates/tuhdoo-cli`: Single `tuhdoo` CLI entrypoint (`serve`, `service`, `open`, `add`, `repo`, `import-v0`, `mcp`, `info`).
 - `web/`: Vite + React + TypeScript embedded Web App.
 - `docs/` & `site/`: Public GFM docs and zero-JS Astro static site.

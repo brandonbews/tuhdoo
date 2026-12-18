@@ -1,6 +1,6 @@
 ---
 title: tuhdoo documentation
-description: Overview of tuhdoo v2 — a local-first task tracker and MCP daemon for coding agents and humans, backed by a hidden Git ref with an optional embedded Web App.
+description: Overview of tuhdoo — a local-first task tracker and MCP daemon for coding agents and humans, backed by a hidden Git ref with an optional embedded Web App.
 ---
 
 # tuhdoo documentation

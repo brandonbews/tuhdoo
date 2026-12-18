@@ -629,6 +629,16 @@
     text-align: left;
   }
 
+  .doc th[data-align="center"],
+  .doc td[data-align="center"] {
+    text-align: center;
+  }
+
+  .doc th[data-align="right"],
+  .doc td[data-align="right"] {
+    text-align: right;
+  }
+
   .doc th {
     background: var(--color-bg-raised);
   }

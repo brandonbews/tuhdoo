@@ -1,5 +1,6 @@
 # Response headers for Cloudflare Pages (https://developers.cloudflare.com/pages/configuration/headers/).
 /*
+  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
@@ -7,4 +8,7 @@
   Strict-Transport-Security: max-age=63072000
 
 /_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/fonts/*
   Cache-Control: public, max-age=31536000, immutable

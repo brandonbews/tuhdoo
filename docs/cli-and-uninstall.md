@@ -5,7 +5,7 @@ description: Complete command reference for the single tuhdoo binary and step-by
 
 # CLI & uninstalling
 
-tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime dependencies.
+tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime dependencies beyond `git`.
 
 ## Command reference
 
@@ -29,7 +29,7 @@ tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime depende
 
 Run `tuhdoo info` to see exact paths for your OS (overridable via `TUHDOO_CONFIG_DIR` and `TUHDOO_DATA_DIR`):
 
-- **macOS:** `~/Library/Application Support/tuhdoo/` (`config.toml`, `cache.db`, `mirrors/`)
+- **macOS:** `~/Library/Application Support/tuhdoo/` (`config.toml`, `cache.db`, `mirrors/`) and `~/Library/Logs/tuhdoo.log` (when installed as a `launchd` service)
 - **Linux:** `~/.config/tuhdoo/config.toml` and `~/.local/share/tuhdoo/` (`cache.db`, `mirrors/`)
 
 ## Uninstalling cleanly
@@ -45,10 +45,10 @@ tuhdoo service uninstall
 # 2. If you exposed it over Tailscale, disable the proxy
 tailscale serve --https=7420 off
 
-# 3. Remove the binary and local config/cache
+# 3. Remove the binary, local config/cache, and logs
 rm -f ~/.local/bin/tuhdoo
-rm -rf ~/Library/Application\ Support/tuhdoo   # macOS
-# rm -rf ~/.config/tuhdoo ~/.local/share/tuhdoo # Linux
+rm -rf ~/Library/Application\ Support/tuhdoo ~/Library/Logs/tuhdoo.log  # macOS
+# rm -rf ~/.config/tuhdoo ~/.local/share/tuhdoo                         # Linux
 ```
 
 Remove the `tuhdoo` entry from your agent harness's global MCP config.
