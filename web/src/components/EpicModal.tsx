@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { EpicStatus, RepoView } from "../types";
-import { EPIC_COLORS } from "../types";
+import { PriorityGlyph } from "../icons";
+import type { EpicStatus, Priority, RepoView } from "../types";
+import { EPIC_COLORS, PRIORITIES, PRIORITY_LABELS } from "../types";
 
 interface EpicModalProps {
   open: boolean;
@@ -12,6 +13,7 @@ interface EpicModalProps {
     title: string;
     description: string;
     status: EpicStatus;
+    priority: Priority | null;
     color: string;
   }) => Promise<void>;
 }
@@ -21,6 +23,7 @@ export function EpicModal({ open, repos, defaultRepo, onClose, onCreate }: EpicM
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<EpicStatus>("active");
+  const [priority, setPriority] = useState<string>("");
   const [color, setColor] = useState(EPIC_COLORS[0]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +40,7 @@ export function EpicModal({ open, repos, defaultRepo, onClose, onCreate }: EpicM
     setTitle("");
     setDescription("");
     setStatus("active");
+    setPriority("");
     setColor(EPIC_COLORS[0]);
     setError(null);
     const timer = setTimeout(() => inputRef.current?.focus(), 10);
@@ -44,6 +48,9 @@ export function EpicModal({ open, repos, defaultRepo, onClose, onCreate }: EpicM
   }, [open, defaultRepo, repos]);
 
   if (!open) return null;
+
+  const parsedPriority: Priority | null =
+    priority === "" ? null : (Number(priority) as Priority);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,6 +64,7 @@ export function EpicModal({ open, repos, defaultRepo, onClose, onCreate }: EpicM
         title: title.trim(),
         description: description.trim(),
         status,
+        priority: parsedPriority,
         color,
       });
       onClose();
@@ -126,6 +134,21 @@ export function EpicModal({ open, repos, defaultRepo, onClose, onCreate }: EpicM
                 <option value="planned">Planned</option>
                 <option value="active">Active</option>
                 <option value="paused">Paused</option>
+              </select>
+            </label>
+            <label className="prop-pill">
+              <PriorityGlyph priority={parsedPriority} />
+              <select
+                aria-label="Priority"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value)}
+              >
+                <option value="">No priority</option>
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {PRIORITY_LABELS[p]}
+                  </option>
+                ))}
               </select>
             </label>
             <div className="swatch-row">
