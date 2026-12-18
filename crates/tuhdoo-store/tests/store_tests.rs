@@ -6,30 +6,31 @@ use tuhdoo_store::{
     CreateTaskInput, Store, StoreError, StorePaths, TaskFilter, UpdateTaskInput, UpsertEpicInput,
 };
 
+fn run_git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@local")
+        .env("GIT_COMMITTER_NAME", "tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@local")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn init_git_repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    let run = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "tester")
-            .env("GIT_AUTHOR_EMAIL", "tester@local")
-            .env("GIT_COMMITTER_NAME", "tester")
-            .env("GIT_COMMITTER_EMAIL", "tester@local")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run(&["init", "-b", "main", "--quiet"]);
+    run_git(dir, &["init", "-b", "main", "--quiet"]);
     std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
-    run(&["add", "README.md"]);
-    run(&["commit", "-m", "init", "--quiet"]);
+    run_git(dir, &["add", "README.md"]);
+    run_git(dir, &["commit", "-m", "init", "--quiet"]);
 }
 
 #[test]
@@ -323,24 +324,7 @@ fn v0_import_replays_events_maps_statuses_and_is_idempotent() {
     let repo_dir = tmp.path().join("legacy-repo");
     init_git_repo(&repo_dir);
 
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&repo_dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "tester")
-            .env("GIT_AUTHOR_EMAIL", "tester@local")
-            .env("GIT_COMMITTER_NAME", "tester")
-            .env("GIT_COMMITTER_EMAIL", "tester@local")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let git = |args: &[&str]| run_git(&repo_dir, args);
 
     // Build an orphan `tuhdoo` v1 event branch with realistic v1 JSON events
     git(&["checkout", "--orphan", "tuhdoo", "--quiet"]);
@@ -862,19 +846,7 @@ fn import_v0_handles_run_finished_escalations_labels_and_priority_clear() {
     let repo_dir = tmp.path().join("legacy-rich");
     init_git_repo(&repo_dir);
 
-    let git = |args: &[&str]| {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&repo_dir)
-                .args(args)
-                .status()
-                .unwrap()
-                .success(),
-            "git {:?} failed",
-            args
-        );
-    };
+    let git = |args: &[&str]| run_git(&repo_dir, args);
 
     git(&["checkout", "--orphan", "tuhdoo", "--quiet"]);
     git(&["rm", "-rf", ".", "--quiet"]);
