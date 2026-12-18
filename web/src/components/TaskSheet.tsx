@@ -1,25 +1,28 @@
-import { useEffect, useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 import { PriorityGlyph, StatusGlyph } from "../icons";
 import type { EpicView, LabelView, Priority, TaskDetail, TaskStatus } from "../types";
 import { PRIORITY_LABELS, STATUS_LABELS, formatRelativeTime } from "../types";
 import { LabelPicker } from "./LabelPicker";
 
+export interface TaskPatchInput {
+  title?: string;
+  description?: string;
+  status?: TaskStatus;
+  priority?: Priority | null;
+  epic_id?: string | null;
+  blocked_reason?: string | null;
+  labels?: string[];
+  active_agent?: null;
+}
+
 interface TaskSheetProps {
   task: TaskDetail | null;
   epics: EpicView[];
   labels: LabelView[];
+  flushCloseRef: MutableRefObject<(() => Promise<void>) | null>;
   onClose: () => void;
-  onPatch: (patch: {
-    title?: string;
-    description?: string;
-    status?: TaskStatus;
-    priority?: Priority | null;
-    epic_id?: string | null;
-    blocked_reason?: string | null;
-    labels?: string[];
-    active_agent?: null;
-  }) => Promise<void>;
-  onAddNote: (body: string) => Promise<void>;
+  onPatch: (taskId: string, repoId: string, patch: TaskPatchInput) => Promise<void>;
+  onAddNote: (taskId: string, repoId: string, body: string) => Promise<void>;
 }
 
 const ALL_STATUSES: TaskStatus[] = [
@@ -32,53 +35,241 @@ const ALL_STATUSES: TaskStatus[] = [
   "cancelled",
 ];
 
-export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: TaskSheetProps) {
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function TaskSheet({
+  task,
+  epics,
+  labels,
+  flushCloseRef,
+  onClose,
+  onPatch,
+  onAddNote,
+}: TaskSheetProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [blockedReason, setBlockedReason] = useState("");
+  const [localLabels, setLocalLabels] = useState<string[]>([]);
   const [noteText, setNoteText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+
+  const prevTaskRef = useRef<TaskDetail | null>(null);
+  const activeTaskIdRef = useRef<string | null>(null);
+  const savePromiseRef = useRef<Promise<boolean> | null>(null);
+  const textSaveFailedRef = useRef(false);
+  const noteInFlightRef = useRef(false);
+  const labelQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingLabelOpsRef = useRef(0);
 
   useEffect(() => {
+    if (!task) {
+      prevTaskRef.current = null;
+      activeTaskIdRef.current = null;
+      pendingLabelOpsRef.current = 0;
+      textSaveFailedRef.current = false;
+      setSheetError(null);
+      return;
+    }
+
+    const prev = prevTaskRef.current;
+    prevTaskRef.current = task;
+    activeTaskIdRef.current = task.id;
+
+    if (!prev || prev.id !== task.id) {
+      setTitle(task.title);
+      setDescription(task.description);
+      setBlockedReason(task.blocked_reason ?? "");
+      setLocalLabels(task.labels);
+      setNoteText("");
+      setSheetError(null);
+      textSaveFailedRef.current = false;
+      pendingLabelOpsRef.current = 0;
+      return;
+    }
+
+    setTitle((cur) => (cur === prev.title ? task.title : cur));
+    setDescription((cur) => (cur === prev.description ? task.description : cur));
+    setBlockedReason((cur) =>
+      cur === (prev.blocked_reason ?? "") ? (task.blocked_reason ?? "") : cur,
+    );
+    if (pendingLabelOpsRef.current === 0) {
+      setLocalLabels(task.labels);
+    }
+  }, [task]);
+
+  const buildDirtyTextPatch = (): Pick<TaskPatchInput, "title" | "description" | "blocked_reason"> => {
+    if (!task) return {};
+    const patch: Pick<TaskPatchInput, "title" | "description" | "blocked_reason"> = {};
+    const trimmedTitle = title.trim();
+    if (trimmedTitle && trimmedTitle !== task.title) {
+      patch.title = trimmedTitle;
+    }
+    if (description !== task.description) {
+      patch.description = description;
+    }
+    if (
+      task.status === "blocked" &&
+      (blockedReason.trim() || null) !== (task.blocked_reason ?? null)
+    ) {
+      patch.blocked_reason = blockedReason.trim() || null;
+    }
+    return patch;
+  };
+
+  const dirtyText = Boolean(
+    task &&
+      (title.trim() !== task.title ||
+        description !== task.description ||
+        (task.status === "blocked" &&
+          (blockedReason.trim() || null) !== (task.blocked_reason ?? null))),
+  );
+
+  const saveText = async (): Promise<boolean> => {
+    if (!task) return true;
+    if (savePromiseRef.current) return savePromiseRef.current;
+    if (!title.trim()) {
+      textSaveFailedRef.current = true;
+      setSheetError("Task title cannot be empty.");
+      return false;
+    }
+    const patch = buildDirtyTextPatch();
+    if (Object.keys(patch).length === 0) return true;
+
+    const targetTaskId = task.id;
+    const rawTitle = title;
+    const rawBlocked = blockedReason;
+    setSaving(true);
+    setSheetError(null);
+
+    const run = (async (): Promise<boolean> => {
+      try {
+        await onPatch(task.id, task.repo_id, patch);
+        if (activeTaskIdRef.current === targetTaskId) {
+          textSaveFailedRef.current = false;
+          if (patch.title !== undefined) {
+            setTitle((cur) => (cur === rawTitle ? patch.title! : cur));
+          }
+          if (patch.blocked_reason !== undefined) {
+            setBlockedReason((cur) => (cur === rawBlocked ? (patch.blocked_reason ?? "") : cur));
+          }
+        }
+        return true;
+      } catch (err) {
+        if (activeTaskIdRef.current === targetTaskId) {
+          textSaveFailedRef.current = true;
+          setSheetError(formatError(err));
+        }
+        return false;
+      } finally {
+        savePromiseRef.current = null;
+        setSaving(false);
+      }
+    })();
+
+    savePromiseRef.current = run;
+    return run;
+  };
+
+  const applyPropertyPatch = async (patch: TaskPatchInput) => {
     if (!task) return;
-    setTitle(task.title);
-    setDescription(task.description);
-    setBlockedReason(task.blocked_reason ?? "");
-  }, [task?.id, task?.updated_at, task?.title, task?.description, task?.blocked_reason]);
+    const targetTaskId = task.id;
+    const dirtyPatch = buildDirtyTextPatch();
+    const rawTitle = title;
+    const rawBlocked = blockedReason;
+    const merged: TaskPatchInput = { ...dirtyPatch, ...patch };
+    setSheetError(null);
+    try {
+      await onPatch(task.id, task.repo_id, merged);
+      if (activeTaskIdRef.current === targetTaskId) {
+        if (Object.keys(dirtyPatch).length > 0) {
+          textSaveFailedRef.current = false;
+        }
+        if (dirtyPatch.title !== undefined) {
+          setTitle((cur) => (cur === rawTitle ? dirtyPatch.title! : cur));
+        }
+        if (dirtyPatch.blocked_reason !== undefined) {
+          setBlockedReason((cur) =>
+            cur === rawBlocked ? (dirtyPatch.blocked_reason ?? "") : cur,
+          );
+        }
+      }
+    } catch (err) {
+      if (activeTaskIdRef.current === targetTaskId) {
+        setSheetError(formatError(err));
+      }
+    }
+  };
+
+  const handleLabelsChange = (next: string[]) => {
+    if (!task) return;
+    const targetTaskId = task.id;
+    const targetRepoId = task.repo_id;
+    setLocalLabels(next);
+    setSheetError(null);
+    pendingLabelOpsRef.current += 1;
+
+    labelQueueRef.current = labelQueueRef.current.then(async () => {
+      try {
+        await onPatch(targetTaskId, targetRepoId, { labels: next });
+      } catch (err) {
+        if (activeTaskIdRef.current === targetTaskId) {
+          setSheetError(formatError(err));
+        }
+      } finally {
+        if (activeTaskIdRef.current === targetTaskId) {
+          pendingLabelOpsRef.current = Math.max(0, pendingLabelOpsRef.current - 1);
+          if (pendingLabelOpsRef.current === 0 && prevTaskRef.current?.id === targetTaskId) {
+            setLocalLabels(prevTaskRef.current.labels);
+          }
+        }
+      }
+    });
+  };
+
+  const handleClose = async () => {
+    if (!task) {
+      onClose();
+      return;
+    }
+    if (savePromiseRef.current) {
+      const saved = await savePromiseRef.current;
+      if (!saved) return;
+    } else if (dirtyText && title.trim() && !textSaveFailedRef.current) {
+      const saved = await saveText();
+      if (!saved) return;
+    }
+    onClose();
+  };
+
+  flushCloseRef.current = task ? handleClose : null;
 
   if (!task) return null;
 
   const repoEpics = epics.filter((e) => e.repo_id === task.repo_id);
   const repoLabels = labels.filter((l) => l.repo_id === task.repo_id);
-  const dirtyText =
-    title.trim() !== task.title ||
-    description !== task.description ||
-    (task.status === "blocked" && (blockedReason.trim() || null) !== (task.blocked_reason ?? null));
-
-  const saveText = async () => {
-    if (!dirtyText || !title.trim()) return;
-    setSaving(true);
-    try {
-      await onPatch({
-        title: title.trim(),
-        description,
-        ...(task.status === "blocked"
-          ? { blocked_reason: blockedReason.trim() || null }
-          : {}),
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const submitNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!noteText.trim()) return;
+    if (noteInFlightRef.current || !noteText.trim()) return;
+    const targetTaskId = task.id;
+    const body = noteText.trim();
+    noteInFlightRef.current = true;
     setSaving(true);
+    setSheetError(null);
     try {
-      await onAddNote(noteText.trim());
-      setNoteText("");
+      await onAddNote(task.id, task.repo_id, body);
+      if (activeTaskIdRef.current === targetTaskId) {
+        setNoteText("");
+      }
+    } catch (err) {
+      if (activeTaskIdRef.current === targetTaskId) {
+        setSheetError(formatError(err));
+      }
     } finally {
+      noteInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -87,7 +278,7 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
     <div
       className="backdrop"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) void handleClose();
       }}
     >
       <div className="sheet">
@@ -101,22 +292,27 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
                 type="button"
                 className="btn btn-primary btn-sm"
                 disabled={saving}
-                onClick={saveText}
+                onClick={() => void saveText()}
               >
                 {saving ? "Saving…" : "Save"}
               </button>
             )}
-            <button type="button" className="btn btn-sm" onClick={onClose}>
+            <button type="button" className="btn btn-sm" onClick={() => void handleClose()}>
               Esc
             </button>
           </div>
         </div>
 
+        {sheetError && <div className="inline-err">{sheetError}</div>}
+
         <input
           className="sheet-title-input"
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={saveText}
+          onChange={(e) => {
+            textSaveFailedRef.current = false;
+            setTitle(e.target.value);
+          }}
+          onBlur={() => void saveText()}
           aria-label="Task title"
         />
 
@@ -124,8 +320,9 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
           <label className="prop-pill">
             <StatusGlyph status={task.status} size={13} />
             <select
+              aria-label="Status"
               value={task.status}
-              onChange={(e) => onPatch({ status: e.target.value as TaskStatus })}
+              onChange={(e) => void applyPropertyPatch({ status: e.target.value as TaskStatus })}
             >
               {ALL_STATUSES.map((s) => (
                 <option key={s} value={s}>
@@ -138,9 +335,10 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
           <label className="prop-pill">
             <PriorityGlyph priority={task.priority} />
             <select
+              aria-label="Priority"
               value={task.priority === null ? "" : String(task.priority)}
               onChange={(e) =>
-                onPatch({
+                void applyPropertyPatch({
                   priority: e.target.value === "" ? null : (Number(e.target.value) as Priority),
                 })
               }
@@ -156,8 +354,9 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
 
           <label className="prop-pill">
             <select
+              aria-label="Epic"
               value={task.epic_id ?? ""}
-              onChange={(e) => onPatch({ epic_id: e.target.value || null })}
+              onChange={(e) => void applyPropertyPatch({ epic_id: e.target.value || null })}
             >
               <option value="">No Epic</option>
               {repoEpics.map((ep) => (
@@ -170,9 +369,9 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
         </div>
 
         <LabelPicker
-          selected={task.labels}
+          selected={localLabels}
           available={repoLabels}
-          onChange={(next) => void onPatch({ labels: next })}
+          onChange={handleLabelsChange}
         />
 
         {task.active_agent && (
@@ -184,7 +383,7 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => onPatch({ active_agent: null })}
+              onClick={() => void applyPropertyPatch({ active_agent: null })}
             >
               Release
             </button>
@@ -196,8 +395,11 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
             className="field-input"
             placeholder="Waiting / blocked reason..."
             value={blockedReason}
-            onChange={(e) => setBlockedReason(e.target.value)}
-            onBlur={saveText}
+            onChange={(e) => {
+              textSaveFailedRef.current = false;
+              setBlockedReason(e.target.value);
+            }}
+            onBlur={() => void saveText()}
           />
         )}
 
@@ -205,8 +407,13 @@ export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: 
           className="desc-area"
           placeholder="Add Markdown description, acceptance criteria, or context..."
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => {
+            textSaveFailedRef.current = false;
+            setDescription(e.target.value);
+          }}
+          onBlur={() => void saveText()}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
               void saveText();

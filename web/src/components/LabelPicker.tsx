@@ -24,15 +24,28 @@ export function LabelPicker({ selected, available, onChange }: LabelPickerProps)
 
   useEffect(() => {
     if (!open) return;
-    setTimeout(() => inputRef.current?.focus(), 0);
+    const timer = setTimeout(() => inputRef.current?.focus(), 0);
     const onPointerDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
         setQuery("");
       }
     };
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.key !== "Escape") return;
+      if ((e.target as HTMLElement | null)?.tagName === "SELECT") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setQuery("");
+    };
     window.addEventListener("mousedown", onPointerDown);
-    return () => window.removeEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+    };
   }, [open]);
 
   const normalizedQuery = normalizeLabel(query);
@@ -96,7 +109,19 @@ export function LabelPicker({ selected, available, onChange }: LabelPickerProps)
       </div>
 
       {open && (
-        <div className="label-popover" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="label-popover"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+              setQuery("");
+            }
+          }}
+        >
           <input
             ref={inputRef}
             className="label-search-input"
@@ -104,14 +129,17 @@ export function LabelPicker({ selected, available, onChange }: LabelPickerProps)
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                setOpen(false);
-                setQuery("");
-              } else if (e.key === "Enter") {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter") {
                 e.preventDefault();
                 e.stopPropagation();
-                if (filtered.length > 0) {
+                const exactMatch = normalizedQuery
+                  ? filtered.find((l) => l.name === normalizedQuery)
+                  : undefined;
+                if (exactMatch) {
+                  toggle(exactMatch.name);
+                  setQuery("");
+                } else if (filtered.length > 0) {
                   toggle(filtered[0].name);
                   setQuery("");
                 } else if (normalizedQuery && !exactExists) {

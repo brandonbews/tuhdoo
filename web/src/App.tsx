@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import {
+  ApiError,
+  api,
+  getStoredAuthToken,
+  isAbortError,
+  setStoredAuthToken,
+  setUnauthorizedHandler,
+} from "./api";
 import { AttachRepoModal } from "./components/AttachRepoModal";
+import { AuthModal } from "./components/AuthModal";
 import { EpicModal } from "./components/EpicModal";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { Sidebar } from "./components/Sidebar";
@@ -24,83 +32,290 @@ const ACTIVE_GROUPS: { status: TaskStatus; label: string }[] = [
   { status: "ready", label: "Ready" },
 ];
 
+const INTERACTIVE_SELECTOR = 'button, a[href], input, select, textarea, [role="button"]';
+
+function makeFetchKey(
+  authVersion: number,
+  repo: string,
+  q: string,
+  label: string,
+  activeOnly: boolean,
+): string {
+  return JSON.stringify([authVersion, repo, q, label, activeOnly]);
+}
+
 export function App() {
   const [repos, setRepos] = useState<RepoView[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>("");
-  const [epics, setEpics] = useState<EpicView[]>([]);
+  const [allEpics, setAllEpics] = useState<EpicView[]>([]);
   const [labels, setLabels] = useState<LabelView[]>([]);
   const [tasks, setTasks] = useState<TaskView[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [nav, setNav] = useState<NavTarget>({ kind: "active" });
   const [agentOnly, setAgentOnly] = useState(false);
   const [selectedLabel, setSelectedLabel] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [focusIdx, setFocusIdx] = useState<number>(-1);
   const [sseConnected, setSseConnected] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [hasAuthToken, setHasAuthToken] = useState<boolean>(() => getStoredAuthToken() !== null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authReason, setAuthReason] = useState<string | null>(null);
+  const [authVersion, setAuthVersion] = useState(0);
+
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newEpicOpen, setNewEpicOpen] = useState(false);
   const [attachRepoOpen, setAttachRepoOpen] = useState(false);
+
   const searchRef = useRef<HTMLInputElement>(null);
+  const taskSheetFlushCloseRef = useRef<(() => Promise<void>) | null>(null);
+
+  const hasAuthTokenRef = useRef(hasAuthToken);
+  hasAuthTokenRef.current = hasAuthToken;
+
+  const selectedRepoRef = useRef(selectedRepo);
+  selectedRepoRef.current = selectedRepo;
+
+  const selectedTaskRef = useRef<TaskDetail | null>(selectedTask);
+  selectedTaskRef.current = selectedTask;
+
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshSeqRef = useRef(0);
+  const lastFetchKeyRef = useRef<string | null>(null);
+
+  const openTaskAbortRef = useRef<AbortController | null>(null);
+  const openTaskSeqRef = useRef(0);
+
+  const effectiveActiveOnly = nav.kind === "active" && agentOnly;
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (hasAuthTokenRef.current) {
+        hasAuthTokenRef.current = false;
+        setStoredAuthToken(null);
+        setHasAuthToken(false);
+        setAuthReason("Your bearer token was rejected. Enter a valid token to continue.");
+      }
+      setSseConnected(false);
+      setAuthRequired(true);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    if (searchQuery.trim() === "") {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const closeTaskSheet = useCallback(() => {
+    openTaskSeqRef.current += 1;
+    openTaskAbortRef.current?.abort();
+    openTaskAbortRef.current = null;
+    selectedTaskRef.current = null;
+    setSelectedTask(null);
+  }, []);
 
   const refreshAll = useCallback(
     async (repoOverride?: string) => {
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+      const seq = ++refreshSeqRef.current;
+
+      if (repoOverride !== undefined) {
+        lastFetchKeyRef.current = makeFetchKey(
+          authVersion,
+          repoOverride,
+          debouncedSearch,
+          selectedLabel,
+          effectiveActiveOnly,
+        );
+        selectedRepoRef.current = repoOverride;
+        setSelectedRepo(repoOverride);
+      }
+
       try {
-        const repoList = await api.listRepos();
-        setRepos(repoList);
+        const repoList = await api.listRepos(controller.signal);
+        if (seq !== refreshSeqRef.current || controller.signal.aborted) return;
+
+        const curRepo = selectedRepoRef.current;
         const activeRepo =
           repoOverride ??
-          (selectedRepo && (selectedRepo === "all" || repoList.some((r) => r.id === selectedRepo))
-            ? selectedRepo
+          (curRepo && (curRepo === "all" || repoList.some((r) => r.id === curRepo))
+            ? curRepo
             : repoList[0]?.id ?? "");
 
-        if (activeRepo !== selectedRepo) {
+        lastFetchKeyRef.current = makeFetchKey(
+          authVersion,
+          activeRepo,
+          debouncedSearch,
+          selectedLabel,
+          effectiveActiveOnly,
+        );
+
+        setRepos(repoList);
+        if (activeRepo !== curRepo) {
+          selectedRepoRef.current = activeRepo;
           setSelectedRepo(activeRepo);
         }
 
         const [epicList, labelList, taskList] = await Promise.all([
-          api.listEpics(activeRepo || undefined),
-          api.listLabels(activeRepo || undefined),
-          api.listTasks({
-            repo: activeRepo || undefined,
-            q: searchQuery || undefined,
-            label: selectedLabel || undefined,
-            active_only: agentOnly,
-          }),
+          api.listEpics(undefined, controller.signal),
+          api.listLabels(activeRepo || undefined, controller.signal),
+          api.listTasks(
+            {
+              repo: activeRepo || undefined,
+              q: debouncedSearch || undefined,
+              label: selectedLabel || undefined,
+              active_only: effectiveActiveOnly,
+            },
+            controller.signal,
+          ),
         ]);
-        setEpics(epicList);
+        if (seq !== refreshSeqRef.current || controller.signal.aborted) return;
+
+        setAllEpics(epicList);
         setLabels(labelList);
         setTasks(taskList);
+        setLoaded(true);
+        setError(null);
 
-        if (selectedTask) {
+        const openTaskSnapshot = selectedTaskRef.current;
+        if (openTaskSnapshot) {
           try {
-            const fresh = await api.getTask(selectedTask.id, selectedTask.repo_id);
-            setSelectedTask(fresh);
-          } catch {
-            // task may have been removed
+            const fresh = await api.getTask(
+              openTaskSnapshot.id,
+              openTaskSnapshot.repo_id,
+              controller.signal,
+            );
+            if (
+              seq === refreshSeqRef.current &&
+              !controller.signal.aborted &&
+              selectedTaskRef.current?.id === openTaskSnapshot.id
+            ) {
+              selectedTaskRef.current = fresh;
+              setSelectedTask(fresh);
+            }
+          } catch (err) {
+            if (isAbortError(err) || seq !== refreshSeqRef.current) return;
+            if (
+              err instanceof ApiError &&
+              err.status === 404 &&
+              selectedTaskRef.current?.id === openTaskSnapshot.id
+            ) {
+              closeTaskSheet();
+            }
           }
         }
       } catch (err) {
+        if (isAbortError(err) || seq !== refreshSeqRef.current) return;
+        lastFetchKeyRef.current = null;
+        if (err instanceof ApiError && err.status === 401) return;
+        setLoaded(true);
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRepo, searchQuery, selectedLabel, agentOnly, selectedTask],
+    [authVersion, debouncedSearch, selectedLabel, effectiveActiveOnly, closeTaskSheet],
   );
 
+  const refreshAllRef = useRef(refreshAll);
   useEffect(() => {
-    void refreshAll();
-  }, [selectedRepo, searchQuery, selectedLabel, agentOnly]);
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
 
   useEffect(() => {
-    return api.subscribeEvents(
-      () => {
-        void refreshAll();
-      },
-      (connected) => setSseConnected(connected),
+    return () => {
+      refreshAbortRef.current?.abort();
+      openTaskAbortRef.current?.abort();
+      lastFetchKeyRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authRequired) return;
+    const key = makeFetchKey(
+      authVersion,
+      selectedRepo,
+      debouncedSearch,
+      selectedLabel,
+      effectiveActiveOnly,
     );
-  }, [refreshAll]);
+    if (lastFetchKeyRef.current === key) return;
+    lastFetchKeyRef.current = key;
+    void refreshAll();
+  }, [
+    authRequired,
+    authVersion,
+    selectedRepo,
+    debouncedSearch,
+    selectedLabel,
+    effectiveActiveOnly,
+    refreshAll,
+  ]);
+
+  useEffect(() => {
+    if (authRequired) {
+      setSseConnected(false);
+      return;
+    }
+    return api.subscribeEvents({
+      onUpdate: () => {
+        void refreshAllRef.current();
+      },
+      onReconnect: () => {
+        void refreshAllRef.current();
+      },
+      onStatus: (connected) => setSseConnected(connected),
+    });
+  }, [authRequired, authVersion]);
+
+  const handleAuthSubmit = async (token: string) => {
+    await api.verifyToken(token);
+    setStoredAuthToken(token);
+    setHasAuthToken(true);
+    setAuthRequired(false);
+    setAuthReason(null);
+    setError(null);
+    lastFetchKeyRef.current = null;
+    setAuthVersion((v) => v + 1);
+  };
+
+  const handleSignOut = () => {
+    setStoredAuthToken(null);
+    setHasAuthToken(false);
+    refreshAbortRef.current?.abort();
+    refreshSeqRef.current += 1;
+    lastFetchKeyRef.current = null;
+    closeTaskSheet();
+    setNewTaskOpen(false);
+    setNewEpicOpen(false);
+    setAttachRepoOpen(false);
+    setRepos([]);
+    setAllEpics([]);
+    setLabels([]);
+    setTasks([]);
+    setLoaded(false);
+    setError(null);
+    setSseConnected(false);
+    setAuthReason(null);
+    setAuthRequired(true);
+  };
+
+  const epics = useMemo(
+    () =>
+      selectedRepo && selectedRepo !== "all"
+        ? allEpics.filter((e) => e.repo_id === selectedRepo)
+        : allEpics,
+    [allEpics, selectedRepo],
+  );
 
   const counts = useMemo(() => {
     let inbox = 0;
@@ -150,7 +365,6 @@ export function App() {
     [tasks],
   );
 
-  // Ordered visible task list for J/K keyboard navigation
   const flatVisibleTasks = useMemo<TaskView[]>(() => {
     if (nav.kind === "active") {
       return ACTIVE_GROUPS.flatMap((g) => tasks.filter((t) => t.status === g.status));
@@ -163,30 +377,82 @@ export function App() {
     return [];
   }, [nav, tasks]);
 
-  const openTask = useCallback(async (t: TaskView) => {
-    try {
-      const detail = await api.getTask(t.id, t.repo_id);
-      setSelectedTask(detail);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  // Global keyboard shortcuts: C (capture), / (search), J/K (move), Enter (open), Esc (close)
   useEffect(() => {
+    setFocusIdx(-1);
+  }, [selectedRepo, debouncedSearch, selectedLabel, effectiveActiveOnly, nav]);
+
+  useEffect(() => {
+    setFocusIdx((cur) => {
+      if (flatVisibleTasks.length === 0) return -1;
+      if (cur >= flatVisibleTasks.length) return flatVisibleTasks.length - 1;
+      return cur;
+    });
+  }, [flatVisibleTasks.length]);
+
+  const openTask = useCallback(
+    async (t: TaskView) => {
+      openTaskAbortRef.current?.abort();
+      const controller = new AbortController();
+      openTaskAbortRef.current = controller;
+      const seq = ++openTaskSeqRef.current;
+
+      try {
+        const detail = await api.getTask(t.id, t.repo_id, controller.signal);
+        if (seq !== openTaskSeqRef.current || controller.signal.aborted) return;
+        selectedTaskRef.current = detail;
+        setSelectedTask(detail);
+      } catch (err) {
+        if (isAbortError(err) || seq !== openTaskSeqRef.current) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        if (err instanceof ApiError && err.status === 404) {
+          const msg = err.message;
+          if (selectedTaskRef.current?.id === t.id) {
+            closeTaskSheet();
+          }
+          await refreshAllRef.current();
+          setError(msg);
+          return;
+        }
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [closeTaskSheet],
+  );
+
+  useEffect(() => {
+    const anyOverlayOpen =
+      authRequired || newTaskOpen || newEpicOpen || attachRepoOpen || selectedTask !== null;
+
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (e.isComposing || e.keyCode === 229) return;
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const typing =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
 
       if (e.key === "Escape") {
-        setNewTaskOpen(false);
-        setNewEpicOpen(false);
-        setAttachRepoOpen(false);
-        setSelectedTask(null);
+        if (e.defaultPrevented || tag === "SELECT") return;
+        if (authRequired) return;
+        if (newTaskOpen) {
+          setNewTaskOpen(false);
+        } else if (newEpicOpen) {
+          setNewEpicOpen(false);
+        } else if (attachRepoOpen) {
+          setAttachRepoOpen(false);
+        } else if (selectedTask) {
+          void taskSheetFlushCloseRef.current?.();
+        } else if (document.activeElement === searchRef.current) {
+          searchRef.current?.blur();
+        }
         return;
       }
 
-      if (typing) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (typing || anyOverlayOpen) return;
 
       if (e.key.toLowerCase() === "c") {
         e.preventDefault();
@@ -202,25 +468,35 @@ export function App() {
         e.preventDefault();
         setFocusIdx((i) => Math.max(0, i - 1));
       } else if (e.key === "Enter" && focusIdx >= 0 && focusIdx < flatVisibleTasks.length) {
+        if (target instanceof Element && target.closest(INTERACTIVE_SELECTOR)) return;
         e.preventDefault();
         void openTask(flatVisibleTasks[focusIdx]);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flatVisibleTasks, focusIdx, openTask, repos.length]);
+  }, [
+    authRequired,
+    newTaskOpen,
+    newEpicOpen,
+    attachRepoOpen,
+    selectedTask,
+    flatVisibleTasks,
+    focusIdx,
+    openTask,
+    repos.length,
+  ]);
 
   const changeTaskStatus = async (task: TaskView, next: TaskStatus) => {
-    // Optimistic update
-    setTasks((prev) =>
-      prev.map((t) => (t.id === task.id ? { ...t, status: next } : t)),
-    );
+    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: next } : t)));
     try {
       await api.patchTask(task.id, { repo: task.repo_id, status: next });
       await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && err.status === 401) return;
+      const msg = err instanceof Error ? err.message : String(err);
       await refreshAll();
+      setError(msg);
     }
   };
 
@@ -231,14 +507,16 @@ export function App() {
       await api.syncRepo(selectedRepo);
       await refreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSyncing(false);
     }
   };
 
   const currentEpic =
-    nav.kind === "epic" ? epics.find((e) => e.id === nav.epicId) ?? null : null;
+    nav.kind === "epic" ? allEpics.find((e) => e.id === nav.epicId) ?? null : null;
 
   const headerTitle =
     nav.kind === "active"
@@ -290,6 +568,7 @@ export function App() {
         activeAgentCount={activeAgentCount}
         onSyncNow={() => void handleSyncNow()}
         syncing={syncing}
+        onSignOut={hasAuthToken ? handleSignOut : undefined}
       />
 
       <main className="canvas">
@@ -376,10 +655,21 @@ export function App() {
                   + New
                 </button>
               )}
+              {hasAuthToken && (
+                <button
+                  type="button"
+                  className="btn btn-sm mobile-only"
+                  onClick={handleSignOut}
+                >
+                  Sign out
+                </button>
+              )}
             </div>
           </header>
 
-          {repos.length === 0 ? (
+          {!loaded && repos.length === 0 ? (
+            <div className="empty-state">Loading…</div>
+          ) : repos.length === 0 ? (
             <div className="empty-state">
               <div>No Git repositories attached yet.</div>
               <button
@@ -436,7 +726,10 @@ export function App() {
             ) : (
               <div className="triage-list">
                 {flatVisibleTasks.map((t) => (
-                  <div key={t.id} className="triage-card">
+                  <div
+                    key={t.id}
+                    className={`triage-card ${t.id === focusedTaskId || t.id === selectedTask?.id ? "focused" : ""}`}
+                  >
                     <div className="triage-top">
                       <div>
                         <div className="triage-title">{t.title}</div>
@@ -578,28 +871,33 @@ export function App() {
 
       <TaskSheet
         task={selectedTask}
-        epics={epics}
+        epics={allEpics}
         labels={allRepoLabels}
-        onClose={() => setSelectedTask(null)}
-        onPatch={async (patch) => {
-          if (!selectedTask) return;
-          const updated = await api.patchTask(selectedTask.id, {
-            repo: selectedTask.repo_id,
+        flushCloseRef={taskSheetFlushCloseRef}
+        onClose={closeTaskSheet}
+        onPatch={async (taskId, repoId, patch) => {
+          const updated = await api.patchTask(taskId, {
+            repo: repoId,
             ...patch,
           });
-          setSelectedTask(updated);
+          if (selectedTaskRef.current?.id === taskId) {
+            selectedTaskRef.current = updated;
+            setSelectedTask(updated);
+          }
           await refreshAll();
         }}
-        onAddNote={async (body) => {
-          if (!selectedTask) return;
-          await api.addNote(selectedTask.id, {
-            repo: selectedTask.repo_id,
+        onAddNote={async (taskId, repoId, body) => {
+          await api.addNote(taskId, {
+            repo: repoId,
             actor: "you",
             is_agent: false,
             body,
           });
-          const updated = await api.getTask(selectedTask.id, selectedTask.repo_id);
-          setSelectedTask(updated);
+          const updated = await api.getTask(taskId, repoId);
+          if (selectedTaskRef.current?.id === taskId) {
+            selectedTaskRef.current = updated;
+            setSelectedTask(updated);
+          }
           await refreshAll();
         }}
       />
@@ -610,7 +908,7 @@ export function App() {
         defaultRepo={selectedRepo}
         defaultStatus={nav.kind === "inbox" ? "inbox" : "ready"}
         defaultEpicId={nav.kind === "epic" ? nav.epicId : undefined}
-        epics={epics}
+        epics={allEpics}
         labels={allRepoLabels}
         onClose={() => setNewTaskOpen(false)}
         onCreate={async (input) => {
@@ -636,11 +934,19 @@ export function App() {
         onAttach={async (path, ledgerRemote) => {
           const attached = await api.attachRepo(path);
           if (ledgerRemote) {
-            await api.setLedgerRemote(attached.id, ledgerRemote);
+            try {
+              await api.setLedgerRemote(attached.id, ledgerRemote);
+            } catch (err) {
+              await refreshAll(attached.id);
+              const detail = err instanceof Error ? err.message : String(err);
+              throw new Error(`Repository attached, but setting ledger remote failed: ${detail}`);
+            }
           }
           await refreshAll(attached.id);
         }}
       />
+
+      <AuthModal open={authRequired} reason={authReason} onSubmit={handleAuthSubmit} />
     </div>
   );
 }
