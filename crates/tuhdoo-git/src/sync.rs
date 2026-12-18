@@ -1,8 +1,8 @@
 //! Synchronous `sync_once` reconciliation and background debounced sync worker.
 
 use crate::error::GitError;
-use crate::plumbing::{GitRepo, PushOutcome};
-use std::collections::HashMap;
+use crate::plumbing::{GitRepo, PushOutcome, validate_remote_url};
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
@@ -34,6 +34,7 @@ pub fn sync_once(repo: &GitRepo, remote_override: Option<&str>) -> Result<SyncOu
             None => return Ok(SyncOutcome::NoRemote),
         },
     };
+    validate_remote_url(&remote)?;
 
     for _attempt in 0..MAX_PUSH_RETRIES {
         let remote_oid = repo.fetch_data_ref(&remote)?;
@@ -138,6 +139,9 @@ enum SyncCommand {
         git_repo: GitRepo,
         reply: oneshot::Sender<Result<SyncOutcome, GitError>>,
     },
+    Cancel {
+        repo_id: String,
+    },
 }
 
 /// Background debounced push/fetch syncer shared across all repos in the daemon.
@@ -170,6 +174,14 @@ impl BackgroundSyncer {
         });
     }
 
+    /// Cancel any pending debounced sync, backoff retry, or queued forced sync
+    /// for `repo_id`, and suppress retries/events from an older in-flight run.
+    pub fn cancel(&self, repo_id: &str) {
+        let _ = self.tx.send(SyncCommand::Cancel {
+            repo_id: repo_id.to_string(),
+        });
+    }
+
     /// Force an immediate synchronization and await its outcome.
     pub async fn force_sync(
         &self,
@@ -190,10 +202,70 @@ impl BackgroundSyncer {
     }
 }
 
-struct PendingRepo {
+struct PendingDirty {
     git_repo: GitRepo,
     due_at: Instant,
     backoff_secs: u64,
+}
+
+struct QueuedForce {
+    git_repo: GitRepo,
+    reply: oneshot::Sender<Result<SyncOutcome, GitError>>,
+}
+
+#[derive(Default)]
+struct RepoSyncState {
+    generation: u64,
+    in_flight: bool,
+    pending_dirty: Option<PendingDirty>,
+    queued_forces: VecDeque<QueuedForce>,
+}
+
+enum RunKind {
+    Background {
+        backoff_secs: u64,
+    },
+    Forced {
+        reply: oneshot::Sender<Result<SyncOutcome, GitError>>,
+    },
+}
+
+struct SyncCompletion {
+    repo_id: String,
+    generation: u64,
+    git_repo: GitRepo,
+    kind: RunKind,
+    result: Result<SyncOutcome, GitError>,
+}
+
+fn spawn_repo_sync(
+    repo_id: String,
+    generation: u64,
+    git_repo: GitRepo,
+    kind: RunKind,
+    done_tx: mpsc::UnboundedSender<SyncCompletion>,
+) {
+    tokio::spawn(async move {
+        let repo_for_task = git_repo.clone();
+        let result = tokio::task::spawn_blocking(move || sync_once(&repo_for_task, None))
+            .await
+            .unwrap_or_else(|e| Err(GitError::Parse(e.to_string())));
+        let _ = done_tx.send(SyncCompletion {
+            repo_id,
+            generation,
+            git_repo,
+            kind,
+            result,
+        });
+    });
+}
+
+fn next_due_instant(repos: &HashMap<String, RepoSyncState>) -> Option<Instant> {
+    repos
+        .values()
+        .filter(|state| !state.in_flight)
+        .filter_map(|state| state.pending_dirty.as_ref().map(|p| p.due_at))
+        .min()
 }
 
 async fn run_sync_loop(
@@ -201,64 +273,162 @@ async fn run_sync_loop(
     events: broadcast::Sender<SyncEvent>,
     debounce: Duration,
 ) {
-    let mut pending: HashMap<String, PendingRepo> = HashMap::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+    let mut repos: HashMap<String, RepoSyncState> = HashMap::new();
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<SyncCompletion>();
 
     loop {
+        let next_due = next_due_instant(&repos);
         tokio::select! {
+            biased;
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break; };
                 match cmd {
                     SyncCommand::MarkDirty { repo_id, git_repo } => {
-                        let due_at = Instant::now() + debounce;
-                        pending.insert(repo_id, PendingRepo { git_repo, due_at, backoff_secs: 2 });
+                        let state = repos.entry(repo_id).or_default();
+                        state.pending_dirty = Some(PendingDirty {
+                            git_repo,
+                            due_at: Instant::now() + debounce,
+                            backoff_secs: 2,
+                        });
                     }
                     SyncCommand::ForceSync { repo_id, git_repo, reply } => {
-                        pending.remove(&repo_id);
-                        let res = tokio::task::spawn_blocking(move || sync_once(&git_repo, None))
-                            .await
-                            .unwrap_or_else(|e| Err(GitError::Parse(e.to_string())));
-                        let kind = res.as_ref().map(SyncOutcome::kind).map_err(|e| e.to_string());
-                        let _ = events.send(SyncEvent { repo_id, outcome: kind });
-                        let _ = reply.send(res);
+                        let state = repos.entry(repo_id.clone()).or_default();
+                        state.pending_dirty = None;
+                        if !state.in_flight {
+                            state.in_flight = true;
+                            spawn_repo_sync(
+                                repo_id,
+                                state.generation,
+                                git_repo,
+                                RunKind::Forced { reply },
+                                done_tx.clone(),
+                            );
+                        } else {
+                            state.queued_forces.push_back(QueuedForce { git_repo, reply });
+                        }
+                    }
+                    SyncCommand::Cancel { repo_id } => {
+                        if let Some(state) = repos.get_mut(&repo_id) {
+                            state.generation = state.generation.wrapping_add(1);
+                            state.pending_dirty = None;
+                            while let Some(queued) = state.queued_forces.pop_front() {
+                                let _ = queued
+                                    .reply
+                                    .send(Err(GitError::Parse("sync cancelled".into())));
+                            }
+                            if !state.in_flight {
+                                repos.remove(&repo_id);
+                            }
+                        }
                     }
                 }
             }
-            _ = ticker.tick() => {
-                let now = Instant::now();
-                let due_keys: Vec<String> = pending
-                    .iter()
-                    .filter(|(_, p)| p.due_at <= now)
-                    .map(|(k, _)| k.clone())
-                    .collect();
+            Some(done) = done_rx.recv() => {
+                let Some(state) = repos.get_mut(&done.repo_id) else {
+                    continue;
+                };
+                state.in_flight = false;
+                let stale = state.generation != done.generation;
 
-                for repo_id in due_keys {
-                    let Some(entry) = pending.remove(&repo_id) else { continue; };
-                    let repo_for_task = entry.git_repo.clone();
-                    let res = tokio::task::spawn_blocking(move || sync_once(&repo_for_task, None))
-                        .await
-                        .unwrap_or_else(|e| Err(GitError::Parse(e.to_string())));
-                    match res {
-                        Ok(outcome) => {
-                            debug!(repo_id, kind = ?outcome.kind(), "background sync completed");
+                match done.kind {
+                    RunKind::Forced { reply } => {
+                        if !stale {
+                            let kind = done
+                                .result
+                                .as_ref()
+                                .map(SyncOutcome::kind)
+                                .map_err(|e| e.to_string());
                             let _ = events.send(SyncEvent {
-                                repo_id,
-                                outcome: Ok(outcome.kind()),
+                                repo_id: done.repo_id.clone(),
+                                outcome: kind,
                             });
                         }
-                        Err(err) => {
-                            let next_backoff = (entry.backoff_secs * 2).min(60);
-                            warn!(repo_id, %err, next_backoff, "background sync failed; scheduling retry");
-                            let _ = events.send(SyncEvent {
-                                repo_id: repo_id.clone(),
-                                outcome: Err(err.to_string()),
-                            });
-                            pending.insert(repo_id, PendingRepo {
-                                git_repo: entry.git_repo,
-                                due_at: Instant::now() + Duration::from_secs(entry.backoff_secs),
-                                backoff_secs: next_backoff,
-                            });
+                        let _ = reply.send(done.result);
+                    }
+                    RunKind::Background { backoff_secs } => {
+                        if !stale {
+                            match done.result {
+                                Ok(outcome) => {
+                                    debug!(
+                                        repo_id = %done.repo_id,
+                                        kind = ?outcome.kind(),
+                                        "background sync completed"
+                                    );
+                                    let _ = events.send(SyncEvent {
+                                        repo_id: done.repo_id.clone(),
+                                        outcome: Ok(outcome.kind()),
+                                    });
+                                }
+                                Err(err) => {
+                                    let next_backoff = (backoff_secs * 2).min(60);
+                                    warn!(
+                                        repo_id = %done.repo_id,
+                                        %err,
+                                        next_backoff,
+                                        "background sync failed; scheduling retry"
+                                    );
+                                    let _ = events.send(SyncEvent {
+                                        repo_id: done.repo_id.clone(),
+                                        outcome: Err(err.to_string()),
+                                    });
+                                    if state.pending_dirty.is_none()
+                                        && state.queued_forces.is_empty()
+                                    {
+                                        state.pending_dirty = Some(PendingDirty {
+                                            git_repo: done.git_repo,
+                                            due_at: Instant::now()
+                                                + Duration::from_secs(backoff_secs),
+                                            backoff_secs: next_backoff,
+                                        });
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+
+                if let Some(next_force) = state.queued_forces.pop_front() {
+                    state.in_flight = true;
+                    spawn_repo_sync(
+                        done.repo_id,
+                        state.generation,
+                        next_force.git_repo,
+                        RunKind::Forced {
+                            reply: next_force.reply,
+                        },
+                        done_tx.clone(),
+                    );
+                } else if state.pending_dirty.is_none() {
+                    repos.remove(&done.repo_id);
+                }
+            }
+            _ = async {
+                match next_due {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let now = Instant::now();
+                for (repo_id, state) in &mut repos {
+                    if state.in_flight {
+                        continue;
+                    }
+                    if state
+                        .pending_dirty
+                        .as_ref()
+                        .is_some_and(|p| p.due_at <= now)
+                        && let Some(entry) = state.pending_dirty.take()
+                    {
+                        state.in_flight = true;
+                        spawn_repo_sync(
+                            repo_id.clone(),
+                            state.generation,
+                            entry.git_repo,
+                            RunKind::Background {
+                                backoff_secs: entry.backoff_secs,
+                            },
+                            done_tx.clone(),
+                        );
                     }
                 }
             }

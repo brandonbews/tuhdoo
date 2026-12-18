@@ -2,9 +2,9 @@
 
 use crate::error::GitError;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use tuhdoo_core::codec::{
     EPICS_DIR, META_PATH, NOTES_DIR, TASKS_DIR, decode_epic, decode_meta, decode_notes_jsonl,
@@ -14,6 +14,53 @@ use tuhdoo_core::{DATA_REF, EntityId, Meta, RepoState};
 
 /// Temporary local tracking ref used when fetching the remote hidden ref.
 pub const REMOTE_TRACKING_REF: &str = "refs/tuhdoo/remote";
+
+/// Validate a Git positional argument (ref name, revision, remote name, OID)
+/// against option injection and control-character smuggling.
+pub fn validate_git_arg(raw: &str, label: &str) -> Result<(), GitError> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err(GitError::InvalidArgument(format!(
+            "{label} must not be empty"
+        )));
+    }
+    if raw.starts_with('-') {
+        return Err(GitError::InvalidArgument(format!(
+            "{label} must not start with '-'"
+        )));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(GitError::InvalidArgument(format!(
+            "{label} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a Git remote name or URL against option injection, control
+/// characters, and dangerous Git remote helper transports (`ext::`, `fd::`).
+pub fn validate_remote_url(raw: &str) -> Result<(), GitError> {
+    validate_git_arg(raw, "remote URL")?;
+    let lower = raw.trim_start().to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.starts_with("fd::") {
+        return Err(GitError::InvalidArgument(
+            "remote URL must not use ext:: or fd:: transport".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn base_git_cmd() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let has_ssh_override = std::env::var_os("GIT_SSH_COMMAND").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("GIT_SSH").is_some_and(|v| !v.is_empty());
+    if !has_ssh_override {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    cmd
+}
 
 /// Result of pushing `refs/tuhdoo/data` to a remote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +82,7 @@ impl GitRepo {
     /// linked worktrees — normalized back to the primary repository root via
     /// `--git-common-dir` — and bare repositories).
     pub fn discover(path: &Path) -> Result<Self, GitError> {
-        let out = Command::new("git")
+        let out = base_git_cmd()
             .arg("-C")
             .arg(path)
             .args([
@@ -101,16 +148,23 @@ impl GitRepo {
     }
 
     fn git_cmd(&self) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = base_git_cmd();
         cmd.arg("-C").arg(&self.path);
         cmd
     }
 
     /// Return the OID currently pointed to by `refname`, or `None` if absent.
     pub fn resolve_ref(&self, refname: &str) -> Result<Option<String>, GitError> {
+        validate_git_arg(refname, "refname")?;
         let out = self
             .git_cmd()
-            .args(["rev-parse", "--verify", "--quiet", refname])
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                refname,
+            ])
             .output()?;
         if out.status.success() {
             let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -124,18 +178,21 @@ impl GitRepo {
         }
     }
 
-    /// Update a ref atomically, optionally verifying `old_oid` (CAS).
+    /// Update a ref atomically using compare-and-swap against `old_oid`.
+    /// Passing `None` asserts that `refname` does not yet exist (unborn-ref CAS).
     pub fn update_ref(
         &self,
         refname: &str,
         new_oid: &str,
         old_oid: Option<&str>,
     ) -> Result<(), GitError> {
-        let mut cmd = self.git_cmd();
-        cmd.args(["update-ref", refname, new_oid]);
+        validate_git_arg(refname, "refname")?;
+        validate_git_arg(new_oid, "new_oid")?;
         if let Some(old) = old_oid {
-            cmd.arg(old);
+            validate_git_arg(old, "old_oid")?;
         }
+        let mut cmd = self.git_cmd();
+        cmd.args(["update-ref", "--", refname, new_oid, old_oid.unwrap_or("")]);
         run_checked(cmd, "update-ref")?;
         Ok(())
     }
@@ -165,9 +222,10 @@ impl GitRepo {
 
     /// Return the configured fetch URL for `remote`, if present.
     pub fn remote_url(&self, remote: &str) -> Result<Option<String>, GitError> {
+        validate_git_arg(remote, "remote")?;
         let out = self
             .git_cmd()
-            .args(["remote", "get-url", remote])
+            .args(["remote", "get-url", "--", remote])
             .output()?;
         if out.status.success() {
             let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -179,9 +237,17 @@ impl GitRepo {
 
     /// Return `true` if `ancestor` is an ancestor of (or equal to) `descendant`.
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
+        validate_git_arg(ancestor, "ancestor")?;
+        validate_git_arg(descendant, "descendant")?;
         let status = self
             .git_cmd()
-            .args(["merge-base", "--is-ancestor", ancestor, descendant])
+            .args([
+                "merge-base",
+                "--is-ancestor",
+                "--end-of-options",
+                ancestor,
+                descendant,
+            ])
             .status()?;
         match status.code() {
             Some(0) => Ok(true),
@@ -196,7 +262,12 @@ impl GitRepo {
 
     /// Return the common merge base commit OID between `a` and `b`, or `None` if unrelated histories.
     pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, GitError> {
-        let out = self.git_cmd().args(["merge-base", a, b]).output()?;
+        validate_git_arg(a, "commit")?;
+        validate_git_arg(b, "commit")?;
+        let out = self
+            .git_cmd()
+            .args(["merge-base", "--end-of-options", a, b])
+            .output()?;
         if out.status.success() {
             let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
             Ok((!oid.is_empty()).then_some(oid))
@@ -225,7 +296,11 @@ impl GitRepo {
     /// Read all blob `(path, bytes)` entries under a Git commit/tree revision `rev`
     /// in a single batched `git cat-file --batch` pass (zero worktree access).
     pub fn read_tree_blobs(&self, rev: &str) -> Result<Vec<(String, Vec<u8>)>, GitError> {
-        let ls_out = self.git_cmd().args(["ls-tree", "-r", "-z", rev]).output()?;
+        validate_git_arg(rev, "rev")?;
+        let ls_out = self
+            .git_cmd()
+            .args(["ls-tree", "-r", "-z", "--end-of-options", rev])
+            .output()?;
         if !ls_out.status.success() {
             return Err(GitError::Command {
                 cmd: format!("ls-tree -r -z {rev}"),
@@ -363,10 +438,18 @@ impl GitRepo {
     /// Fetch `refs/tuhdoo/data` from `remote` into `refs/tuhdoo/remote`.
     /// Returns `Ok(None)` if the remote does not yet carry `refs/tuhdoo/data`.
     pub fn fetch_data_ref(&self, remote: &str) -> Result<Option<String>, GitError> {
+        validate_remote_url(remote)?;
         let refspec = format!("+{DATA_REF}:{REMOTE_TRACKING_REF}");
         let out = self
             .git_cmd()
-            .args(["fetch", "--quiet", "--no-tags", remote, &refspec])
+            .args([
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--end-of-options",
+                remote,
+                &refspec,
+            ])
             .output()?;
         if out.status.success() {
             return self.resolve_ref(REMOTE_TRACKING_REF);
@@ -386,10 +469,11 @@ impl GitRepo {
 
     /// Push local `refs/tuhdoo/data` to `remote` (non-force).
     pub fn push_data_ref(&self, remote: &str) -> Result<PushOutcome, GitError> {
+        validate_remote_url(remote)?;
         let refspec = format!("{DATA_REF}:{DATA_REF}");
         let out = self
             .git_cmd()
-            .args(["push", "--quiet", remote, &refspec])
+            .args(["push", "--quiet", "--end-of-options", remote, &refspec])
             .output()?;
         if out.status.success() {
             return Ok(PushOutcome::Pushed);
@@ -397,7 +481,7 @@ impl GitRepo {
         let stderr = String::from_utf8_lossy(&out.stderr);
         if stderr.contains("non-fast-forward")
             || stderr.contains("fetch first")
-            || stderr.contains("[rejected]")
+            || stderr.contains("cannot lock ref")
         {
             return Ok(PushOutcome::RejectedNonFastForward);
         }
@@ -415,84 +499,131 @@ impl GitRepo {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let mut child = self
-            .git_cmd()
-            .args(["cat-file", "--batch"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let mut guard = ChildGuard::new(
+            self.git_cmd()
+                .args(["cat-file", "--batch"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+        );
 
-        {
-            let mut stdin = child
+        let (stdin, stdout, stderr) = {
+            let child = guard.as_mut();
+            let stdin = child
                 .stdin
                 .take()
                 .ok_or_else(|| GitError::Parse("failed to open cat-file stdin".into()))?;
-            for (_, oid) in entries {
-                writeln!(stdin, "{oid}")?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| GitError::Parse("failed to open cat-file stdout".into()))?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| GitError::Parse("failed to open cat-file stderr".into()))?;
+            (stdin, stdout, stderr)
+        };
+
+        let (read_res, writer_res, stderr_bytes) = std::thread::scope(|s| {
+            let writer_handle = s.spawn(move || -> std::io::Result<()> {
+                let mut writer = BufWriter::new(stdin);
+                for (_, oid) in entries {
+                    writeln!(writer, "{oid}")?;
+                }
+                writer.flush()
+            });
+
+            let stderr_handle = s.spawn(move || -> Vec<u8> {
+                let mut buf = Vec::new();
+                let mut stderr = stderr;
+                let _ = stderr.read_to_end(&mut buf);
+                buf
+            });
+
+            let mut reader = BufReader::new(stdout);
+            let read_res = (|| -> Result<Vec<(String, Vec<u8>)>, GitError> {
+                let mut results = Vec::with_capacity(entries.len());
+                for (path, _) in entries {
+                    let mut header = String::new();
+                    let n = reader.read_line(&mut header)?;
+                    if n == 0 {
+                        return Err(GitError::Parse(
+                            "unexpected EOF from cat-file --batch".into(),
+                        ));
+                    }
+                    let header = header.trim_end_matches(['\r', '\n']);
+                    if header.ends_with(" missing") {
+                        return Err(GitError::Parse(format!("missing git object: {header}")));
+                    }
+                    let mut parts = header.split_whitespace();
+                    let _oid = parts.next();
+                    let _ty = parts.next();
+                    let size: usize = parts
+                        .next()
+                        .ok_or_else(|| {
+                            GitError::Parse(format!("missing size in cat-file: {header}"))
+                        })?
+                        .parse()
+                        .map_err(|_| {
+                            GitError::Parse(format!("invalid size in cat-file: {header}"))
+                        })?;
+
+                    let mut buf = vec![0u8; size];
+                    reader.read_exact(&mut buf)?;
+                    let mut lf = [0u8; 1];
+                    reader.read_exact(&mut lf)?;
+                    results.push((path.clone(), buf));
+                }
+                Ok(results)
+            })();
+
+            drop(reader);
+            if read_res.is_err() {
+                guard.kill();
             }
-        }
 
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| GitError::Parse("failed to open cat-file stdout".into()))?;
-        let mut reader = BufReader::new(stdout);
-        let mut results = Vec::with_capacity(entries.len());
+            let writer_res = writer_handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("cat-file stdin writer panicked")));
+            let stderr_bytes = stderr_handle.join().unwrap_or_default();
+            (read_res, writer_res, stderr_bytes)
+        });
 
-        for (path, _) in entries {
-            let mut header = String::new();
-            let n = reader.read_line(&mut header)?;
-            if n == 0 {
-                return Err(GitError::Parse(
-                    "unexpected EOF from cat-file --batch".into(),
-                ));
+        let results = match read_res {
+            Ok(results) => results,
+            Err(GitError::Parse(msg)) if !stderr_bytes.is_empty() => {
+                let stderr = String::from_utf8_lossy(&stderr_bytes);
+                return Err(GitError::Parse(format!("{msg}: {}", stderr.trim())));
             }
-            let header = header.trim_end_matches(['\r', '\n']);
-            if header.ends_with(" missing") {
-                return Err(GitError::Parse(format!("missing git object: {header}")));
-            }
-            let mut parts = header.split_whitespace();
-            let _oid = parts.next();
-            let _ty = parts.next();
-            let size: usize = parts
-                .next()
-                .ok_or_else(|| GitError::Parse(format!("missing size in cat-file: {header}")))?
-                .parse()
-                .map_err(|_| GitError::Parse(format!("invalid size in cat-file: {header}")))?;
-
-            let mut buf = vec![0u8; size];
-            reader.read_exact(&mut buf)?;
-            // Consume trailing LF
-            let mut lf = [0u8; 1];
-            reader.read_exact(&mut lf)?;
-            results.push((path.clone(), buf));
-        }
-
-        let status = child.wait()?;
+            Err(err) => return Err(err),
+        };
+        let status = guard.wait()?;
         if !status.success() {
             return Err(GitError::Command {
                 cmd: "cat-file --batch".into(),
                 code: status.code(),
-                stderr: String::new(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             });
         }
+        writer_res?;
         Ok(results)
     }
 
     fn hash_blob(&self, data: &[u8]) -> Result<String, GitError> {
-        let mut child = self
-            .git_cmd()
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let mut guard = ChildGuard::new(
+            self.git_cmd()
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+        );
 
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = guard.as_mut().stdin.take() {
             stdin.write_all(data)?;
         }
-        let out = child.wait_with_output()?;
+        let out = guard.wait_with_output()?;
         if !out.status.success() {
             return Err(GitError::Command {
                 cmd: "hash-object -w".into(),
@@ -504,20 +635,21 @@ impl GitRepo {
     }
 
     fn mktree(&self, entries: &[TreeEntry]) -> Result<String, GitError> {
-        let mut child = self
-            .git_cmd()
-            .arg("mktree")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let mut guard = ChildGuard::new(
+            self.git_cmd()
+                .arg("mktree")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+        );
 
-        if let Some(mut stdin) = child.stdin.take() {
+        if let Some(mut stdin) = guard.as_mut().stdin.take() {
             for e in entries {
                 writeln!(stdin, "{} {} {}\t{}", e.mode, e.kind, e.oid, e.name)?;
             }
         }
-        let out = child.wait_with_output()?;
+        let out = guard.wait_with_output()?;
         if !out.status.success() {
             return Err(GitError::Command {
                 cmd: "mktree".into(),
@@ -549,14 +681,14 @@ impl GitRepo {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
+        let mut guard = ChildGuard::new(cmd.spawn()?);
+        if let Some(mut stdin) = guard.as_mut().stdin.take() {
             stdin.write_all(message.as_bytes())?;
             if !message.ends_with('\n') {
                 stdin.write_all(b"\n")?;
             }
         }
-        let out = child.wait_with_output()?;
+        let out = guard.wait_with_output()?;
         if !out.status.success() {
             return Err(GitError::Command {
                 cmd: "commit-tree".into(),
@@ -565,6 +697,44 @@ impl GitRepo {
             });
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child already consumed")
+    }
+
+    fn kill(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    fn wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.0.take().expect("child already consumed").wait()
+    }
+
+    fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
+        self.0
+            .take()
+            .expect("child already consumed")
+            .wait_with_output()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -605,4 +775,63 @@ fn run_checked(mut cmd: Command, name: &str) -> Result<String, GitError> {
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn read_blobs_batch_early_missing_error_does_not_deadlock_on_large_input() {
+        let tmp = TempDir::new().unwrap();
+        let status = base_git_cmd()
+            .args(["init", "--bare", "--quiet", "--"])
+            .arg(tmp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let repo = GitRepo::from_bare_path(tmp.path().to_path_buf());
+        // Over 5,000 OIDs (>200 KB on stdin) with the very first OID missing so the
+        // reader exits immediately while the writer is still streaming to stdin.
+        let missing_oid = "0000000000000000000000000000000000000000";
+        let entries: Vec<(String, String)> = (0..5_000)
+            .map(|i| (format!("tasks/{i}.json"), missing_oid.to_string()))
+            .collect();
+
+        let err = repo.read_blobs_batch(&entries).unwrap_err();
+        assert!(
+            matches!(err, GitError::Parse(ref msg) if msg.contains("missing git object")),
+            "expected missing git object parse error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn base_git_cmd_sets_locale_and_non_interactive_env() {
+        let cmd = base_git_cmd();
+        let envs: BTreeMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get("LC_ALL"), Some(&Some("C".to_string())));
+        assert_eq!(envs.get("LANGUAGE"), Some(&Some("C".to_string())));
+        assert_eq!(
+            envs.get("GIT_TERMINAL_PROMPT"),
+            Some(&Some("0".to_string()))
+        );
+        if std::env::var_os("GIT_SSH_COMMAND").is_none_or(|v| v.is_empty())
+            && std::env::var_os("GIT_SSH").is_none_or(|v| v.is_empty())
+        {
+            assert_eq!(
+                envs.get("GIT_SSH_COMMAND"),
+                Some(&Some("ssh -o BatchMode=yes".to_string()))
+            );
+        }
+    }
 }

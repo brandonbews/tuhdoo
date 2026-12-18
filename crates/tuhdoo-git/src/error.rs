@@ -19,6 +19,8 @@ pub enum GitError {
     },
     #[error("malformed git output: {0}")]
     Parse(String),
+    #[error("invalid git argument: {0}")]
+    InvalidArgument(String),
     #[error("sync failed after {attempts} non-fast-forward retries")]
     SyncConflictRetriesExhausted { attempts: usize },
 }

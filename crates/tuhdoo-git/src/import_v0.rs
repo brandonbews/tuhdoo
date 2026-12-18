@@ -2,7 +2,7 @@
 //! into a v1 `RepoState` (`refs/tuhdoo/data`).
 
 use crate::error::GitError;
-use crate::plumbing::GitRepo;
+use crate::plumbing::{GitRepo, validate_git_arg};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -60,6 +60,7 @@ pub fn import_v0_branch(
     source_rev: &str,
     prefix: &str,
 ) -> Result<(RepoState, V0ImportReport), GitError> {
+    validate_git_arg(source_rev, "source_rev")?;
     let blobs = source_repo.read_tree_blobs(source_rev)?;
     let mut events = Vec::new();
     let mut leases: HashMap<String, u64> = HashMap::new();
