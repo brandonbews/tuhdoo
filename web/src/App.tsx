@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { AttachRepoModal } from "./components/AttachRepoModal";
 import { AuthModal } from "./components/AuthModal";
+import { EpicHeader } from "./components/EpicHeader";
 import { EpicModal } from "./components/EpicModal";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { Sidebar } from "./components/Sidebar";
@@ -24,7 +25,7 @@ import type {
   TaskStatus,
   TaskView,
 } from "./types";
-import { EPIC_COLORS, EPIC_STATUS_LABELS, defaultLabelColor } from "./types";
+import { EPIC_COLORS, EPIC_STATUS_LABELS, PRIORITY_LABELS, defaultLabelColor } from "./types";
 
 const ACTIVE_GROUPS: { status: TaskStatus; label: string }[] = [
   { status: "in_progress", label: "In Progress" },
@@ -810,7 +811,18 @@ export function App() {
                     <div
                       key={e.id}
                       className="epic-card"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setNav({ kind: "epic", epicId: e.id })}
+                      onKeyDown={(ev) => {
+                        if (
+                          ev.target === ev.currentTarget &&
+                          (ev.key === "Enter" || ev.key === " ")
+                        ) {
+                          ev.preventDefault();
+                          setNav({ kind: "epic", epicId: e.id });
+                        }
+                      }}
                     >
                       <ProgressRing
                         done={e.done_count}
@@ -820,6 +832,16 @@ export function App() {
                       />
                       <div className="epic-card-body">
                         <div className="epic-card-head">
+                          <span
+                            className="epic-priority"
+                            title={
+                              e.priority === null
+                                ? "No priority"
+                                : `Priority: ${PRIORITY_LABELS[e.priority]}`
+                            }
+                          >
+                            <PriorityGlyph priority={e.priority} />
+                          </span>
                           <span className="epic-card-title">{e.title}</span>
                           <span className="pill">{EPIC_STATUS_LABELS[e.status]}</span>
                         </div>
@@ -838,10 +860,19 @@ export function App() {
             )
           ) : (
             <div>
-              {nav.kind === "epic" && currentEpic?.description && (
-                <p style={{ color: "var(--muted-fg)", marginBottom: 12 }}>
-                  {currentEpic.description}
-                </p>
+              {nav.kind === "epic" && currentEpic && (
+                <EpicHeader
+                  epic={currentEpic}
+                  onPatch={async (epicId, repoId, patch) => {
+                    const updated = await api.patchEpic(epicId, {
+                      repo: repoId,
+                      ...patch,
+                    });
+                    setAllEpics((prev) => prev.map((e) => (e.id === epicId ? updated : e)));
+                    await refreshAll();
+                  }}
+                  onBackgroundError={(msg) => setError(msg)}
+                />
               )}
               {flatVisibleTasks.length === 0 ? (
                 <div className="empty-state">No tasks in this view.</div>

@@ -667,9 +667,35 @@ kbd {
   margin-bottom: 3px;
 }
 
+.epic-priority {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .epic-card-title {
   font-size: 14px;
   font-weight: 600;
+}
+
+.epic-detail-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.epic-detail-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desc-area.epic-desc-input {
+  min-height: 56px;
+  padding: 8px 10px;
 }
 
 .pill {

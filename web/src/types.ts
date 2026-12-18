@@ -108,12 +108,16 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   cancelled: "Cancelled",
 };
 
+export const EPIC_STATUSES: EpicStatus[] = ["planned", "active", "paused", "completed"];
+
 export const EPIC_STATUS_LABELS: Record<EpicStatus, string> = {
   planned: "Planned",
   active: "Active",
   paused: "Paused",
   completed: "Completed",
 };
+
+export const PRIORITIES: Priority[] = [0, 1, 2, 3];
 
 export const PRIORITY_LABELS: Record<Priority, string> = {
   0: "Urgent",

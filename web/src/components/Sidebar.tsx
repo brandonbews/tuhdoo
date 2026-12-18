@@ -1,6 +1,6 @@
 import { ProgressRing } from "../icons";
 import type { EpicView, NavTarget, RepoView } from "../types";
-import { EPIC_COLORS } from "../types";
+import { EPIC_COLORS, PRIORITY_LABELS } from "../types";
 
 interface SidebarProps {
   repos: RepoView[];
@@ -153,6 +153,9 @@ export function Sidebar({
               key={e.id}
               type="button"
               className={`nav-item ${nav.kind === "epic" && nav.epicId === e.id ? "active" : ""}`}
+              title={
+                e.priority !== null ? `${e.title} (${PRIORITY_LABELS[e.priority]})` : e.title
+              }
               onClick={() => onNavigate({ kind: "epic", epicId: e.id })}
             >
               <ProgressRing
