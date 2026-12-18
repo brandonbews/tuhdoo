@@ -1,9 +1,15 @@
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 use tempfile::TempDir;
-use tuhdoo_core::{ActiveAgent, EpicStatus, Priority, TaskStatus};
+use tuhdoo_core::{
+    ActiveAgent, DATA_REF, EntityId, Epic, EpicStatus, Hlc, Priority, RepoState, Task, TaskStatus,
+    system_now_ms,
+};
+use tuhdoo_git::GitRepo;
 use tuhdoo_store::{
-    CreateTaskInput, Store, StoreError, StorePaths, TaskFilter, UpdateTaskInput, UpsertEpicInput,
+    CacheDb, CreateTaskInput, DaemonConfig, Store, StoreError, StoreEvent, StorePaths, TaskFilter,
+    UpdateTaskInput, UpsertEpicInput,
 };
 
 fn run_git(dir: &Path, args: &[&str]) {
@@ -1057,4 +1063,920 @@ fn import_v0_handles_run_finished_escalations_labels_and_priority_clear() {
             .iter()
             .any(|n| n.body.contains("Stale race loser run"))
     );
+}
+
+#[test]
+fn failed_write_state_does_not_poison_in_memory_state_across_all_mutations() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("tx-repo");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    // Seed baseline epic, label, and task
+    let epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                title: Some("Baseline Epic".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store
+        .upsert_label(&repo_id, "keep", Some("#10b981"))
+        .unwrap();
+    let task = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Baseline Task".into(),
+                status: Some(TaskStatus::Ready),
+                labels: vec!["keep".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(task.task.display_id, "TXR-1");
+
+    // Advance refs/tuhdoo/data externally so every Store CAS write fails
+    let git_repo = GitRepo::discover(&repo_dir).unwrap();
+    let (original_oid, external_state) = git_repo.read_local_state().unwrap().unwrap();
+    let _external_oid = git_repo
+        .write_state(&external_state, &[&original_oid], "external bump")
+        .unwrap();
+
+    // Exercise all 6 mutation methods while write_state fails
+    assert!(
+        store
+            .upsert_label(&repo_id, "poison-label", Some("#ef4444"))
+            .is_err()
+    );
+    assert!(store.delete_label(&repo_id, "keep").is_err());
+    assert!(
+        store
+            .upsert_epic(
+                &repo_id,
+                UpsertEpicInput {
+                    id: Some(epic.id.clone()),
+                    title: Some("Poisoned Epic".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .create_task(
+                &repo_id,
+                CreateTaskInput {
+                    title: "Poisoned Task".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .update_task(
+                Some(&repo_id),
+                &task.task.id,
+                UpdateTaskInput {
+                    title: Some("Poisoned Title".into()),
+                    status: Some(TaskStatus::Done),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .add_note(Some(&repo_id), &task.task.id, "you", false, "poison note")
+            .is_err()
+    );
+
+    // Restore refs/tuhdoo/data back to original_oid so the next write succeeds.
+    // If loaded.state had been mutated in place before write_state failed, the poisoned
+    // changes (and bumped seq) would now leak into Git and SQLite!
+    run_git(&repo_dir, &["update-ref", DATA_REF, &original_oid]);
+
+    let clean_task = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Clean Next Task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(clean_task.task.display_id, "TXR-2");
+
+    let tasks = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(!tasks.iter().any(|t| t.title == "Poisoned Task"));
+
+    let baseline_after = store
+        .get_task(Some(&repo_id), &task.task.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(baseline_after.task.title, "Baseline Task");
+    assert_eq!(baseline_after.task.status, TaskStatus::Ready);
+    assert_eq!(baseline_after.task.labels, vec!["keep"]);
+    assert!(baseline_after.notes.is_empty());
+
+    let epic_after = store.get_epic(Some(&repo_id), &epic.id).unwrap().unwrap();
+    assert_eq!(epic_after.epic.title, "Baseline Epic");
+
+    let labels = store.list_labels(Some(&repo_id)).unwrap();
+    assert!(labels.iter().any(|l| l.name == "keep"));
+    assert!(!labels.iter().any(|l| l.name == "poison-label"));
+}
+
+#[test]
+fn clock_skew_local_updates_succeed_for_task_and_epic_fields_and_import_v0() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("skew-repo");
+    init_git_repo(&repo_dir);
+
+    let git_repo = GitRepo::discover(&repo_dir).unwrap();
+    let now = system_now_ms();
+    // Simulate a remote replica whose clock is 10 days in the future
+    let skewed_ts = Hlc::new(now + 10 * 24 * 60 * 60 * 1_000, 5, "zzz-future-node");
+    let normal_ts = Hlc::new(now.saturating_sub(10_000), 0, "local");
+
+    let mut state = RepoState::new("SKE");
+    let epic1_id = EntityId::from_parts(now.saturating_sub(5_000), 1);
+    let epic2_id = EntityId::from_parts(now.saturating_sub(4_000), 2);
+    let mut epic1 = Epic::new(epic1_id, "Skewed Epic", normal_ts.clone());
+    epic1.priority.set(Some(Priority::Low), skewed_ts.clone());
+    epic1.color.set(Some("#10b981".into()), skewed_ts.clone());
+    epic1.status.set(EpicStatus::Paused, skewed_ts.clone());
+    state.epics.insert(epic1_id, epic1);
+    state.epics.insert(
+        epic2_id,
+        Epic::new(epic2_id, "Target Epic", normal_ts.clone()),
+    );
+
+    let dep_id = EntityId::from_parts(now.saturating_sub(3_000), 3);
+    let (seq1, disp1) = state.meta.allocate_seq();
+    state.tasks.insert(
+        dep_id,
+        Task::new(
+            dep_id,
+            seq1,
+            disp1,
+            "Dep task",
+            TaskStatus::Ready,
+            normal_ts.clone(),
+        ),
+    );
+
+    let task_id = EntityId::from_parts(now.saturating_sub(2_000), 4);
+    let (seq2, disp2) = state.meta.allocate_seq();
+    let mut task = Task::new(
+        task_id,
+        seq2,
+        disp2,
+        "Skewed task",
+        TaskStatus::Ready,
+        normal_ts.clone(),
+    );
+    // Stamp ONLY non-title/status/description/labels fields with the far-future HLC
+    task.priority.set(Some(Priority::Low), skewed_ts.clone());
+    task.epic_id.set(Some(epic1_id), skewed_ts.clone());
+    task.blocked_by.set(vec![dep_id], skewed_ts.clone());
+    task.active_agent.set(
+        Some(ActiveAgent {
+            name: "old-agent".into(),
+            machine: "remote".into(),
+            started_at: now,
+        }),
+        skewed_ts,
+    );
+    state.tasks.insert(task_id, task);
+
+    git_repo
+        .write_state(&state, &[], "seed skewed remote state")
+        .unwrap();
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    // Update all skewed Task fields -> must overwrite cleanly
+    let updated_task = store
+        .update_task(
+            Some(&repo_id),
+            &task_id.to_string(),
+            UpdateTaskInput {
+                priority: Some(Some(Priority::Urgent)),
+                epic_id: Some(Some(epic2_id.to_string())),
+                blocked_by: Some(Vec::new()),
+                active_agent: Some(Some(ActiveAgent {
+                    name: "new-agent".into(),
+                    machine: "local".into(),
+                    started_at: now + 1,
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_task.task.priority, Some(Priority::Urgent));
+    assert_eq!(
+        updated_task.task.epic_id.as_deref(),
+        Some(epic2_id.to_string().as_str())
+    );
+    assert!(updated_task.task.blocked_by.is_empty());
+    assert_eq!(
+        updated_task
+            .task
+            .active_agent
+            .as_ref()
+            .map(|a| a.name.as_str()),
+        Some("new-agent")
+    );
+
+    // Update all skewed Epic fields -> must overwrite cleanly
+    let updated_epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                id: Some(epic1_id.to_string()),
+                status: Some(EpicStatus::Active),
+                priority: Some(Some(Priority::Urgent)),
+                color: Some(Some("#3b82f6".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_epic.status, EpicStatus::Active);
+    assert_eq!(updated_epic.priority, Some(Priority::Urgent));
+    assert_eq!(updated_epic.color.as_deref(), Some("#3b82f6"));
+
+    // Also test import_v0 with a future-stamped v0 event
+    let v0_repo = tmp.path().join("skew-v0-repo");
+    init_git_repo(&v0_repo);
+    run_git(&v0_repo, &["checkout", "--orphan", "tuhdoo", "--quiet"]);
+    run_git(&v0_repo, &["rm", "-rf", "--quiet", "."]);
+    let ev_dir = v0_repo.join("events/2035/01/01");
+    std::fs::create_dir_all(&ev_dir).unwrap();
+    let future_ulid = EntityId::from_parts(now + 30 * 24 * 60 * 60 * 1_000, 99);
+    std::fs::write(
+        ev_dir.join(format!("{future_ulid}.json")),
+        format!(
+            r#"{{"id":"{future_ulid}","type":"task.created","actor":"you","machine":"future","task":"t-{future_ulid}","data":{{"title":"Future imported task","status":"open","priority":3}}}}"#
+        ),
+    )
+    .unwrap();
+    run_git(&v0_repo, &["add", "events"]);
+    run_git(&v0_repo, &["commit", "-m", "future v0 event", "--quiet"]);
+    run_git(&v0_repo, &["checkout", "main", "--quiet"]);
+
+    let v0_store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-v0"))).unwrap();
+    let v0_id = v0_store.resolve_repo_id(v0_repo.to_str().unwrap()).unwrap();
+    v0_store
+        .import_v0(&v0_id, None, "refs/heads/tuhdoo", false)
+        .unwrap();
+
+    let updated_imported = v0_store
+        .update_task(
+            Some(&v0_id),
+            &future_ulid.to_string(),
+            UpdateTaskInput {
+                title: Some("Locally updated imported task".into()),
+                priority: Some(Some(Priority::Urgent)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_imported.task.title, "Locally updated imported task");
+    assert_eq!(updated_imported.task.priority, Some(Priority::Urgent));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_push_after_diverged_merge_reloads_head_so_local_writes_succeed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("origin-failpush.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    run_git(&origin, &["init", "--bare", "--quiet"]);
+
+    let clone_a = tmp.path().join("clone-a");
+    init_git_repo(&clone_a);
+    run_git(
+        &clone_a,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    run_git(&clone_a, &["push", "-u", "origin", "main", "--quiet"]);
+
+    let clone_b = tmp.path().join("clone-b");
+    assert!(
+        Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                origin.to_str().unwrap(),
+                clone_b.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let store_a = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-a"))).unwrap();
+    let id_a = store_a.resolve_repo_id(clone_a.to_str().unwrap()).unwrap();
+    let seed = store_a
+        .create_task(
+            &id_a,
+            CreateTaskInput {
+                title: "Shared baseline".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store_a.sync_repo(&id_a).await.unwrap();
+
+    // Clone B pulls baseline
+    let store_b = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-b"))).unwrap();
+    let id_b = store_b.resolve_repo_id(clone_b.to_str().unwrap()).unwrap();
+
+    // Diverged edits: A creates & pushes, B creates locally
+    store_a
+        .create_task(
+            &id_a,
+            CreateTaskInput {
+                title: "Remote diverged task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store_a.sync_repo(&id_a).await.unwrap();
+
+    store_b
+        .create_task(
+            &id_b,
+            CreateTaskInput {
+                title: "Local diverged task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Install a pre-receive hook on origin that rejects pushes (fetch still succeeds)
+    let hook_path = origin.join("hooks/pre-receive");
+    std::fs::write(
+        &hook_path,
+        "#!/bin/sh\necho 'push rejected for test' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Sync fails on push AFTER committing the local 3-way merge
+    assert!(store_b.sync_repo(&id_b).await.is_err());
+
+    // Store B must have reloaded the local merge commit (seeing remote task) and NOT be wedged
+    let tasks = store_b
+        .list_tasks(&TaskFilter {
+            repo_id: Some(id_b.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(tasks.len(), 3);
+    assert!(tasks.iter().any(|t| t.title == "Remote diverged task"));
+
+    // Subsequent local create_task and update_task must succeed cleanly (no CAS mismatch)
+    let after_create = store_b
+        .create_task(
+            &id_b,
+            CreateTaskInput {
+                title: "Post-merge local task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(after_create.task.title, "Post-merge local task");
+
+    let after_update = store_b
+        .update_task(
+            Some(&id_b),
+            &seed.task.id,
+            UpdateTaskInput {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(after_update.task.status, TaskStatus::Done);
+
+    // Also verify the background sync bridge path (Store::open_with_syncer)
+    let clone_c = tmp.path().join("clone-c");
+    assert!(
+        Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                origin.to_str().unwrap(),
+                clone_c.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let paths_c = StorePaths::in_dir(&tmp.path().join("state-c"));
+    let cfg_c = DaemonConfig {
+        sync_debounce_ms: 50,
+        ..Default::default()
+    };
+    cfg_c.save(&paths_c.config_path).unwrap();
+
+    // Temporarily disable hook so A can push one more task after C attaches
+    std::fs::remove_file(&hook_path).unwrap();
+    let store_c = Store::open_with_syncer(paths_c).unwrap();
+    let id_c = store_c.resolve_repo_id(clone_c.to_str().unwrap()).unwrap();
+    let mut rx_c = store_c.subscribe();
+
+    store_a
+        .create_task(
+            &id_a,
+            CreateTaskInput {
+                title: "Remote task for bridge".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store_a.sync_repo(&id_a).await.unwrap();
+
+    // Re-enable rejecting hook before C creates a task and triggers background debounced sync
+    std::fs::write(
+        &hook_path,
+        "#!/bin/sh\necho 'push rejected for bridge' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    store_c
+        .create_task(
+            &id_c,
+            CreateTaskInput {
+                title: "Local bridge diverged task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Wait for SyncUpdated { ok: false, .. } from the background bridge
+    let sync_ev = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx_c.recv().await {
+                Ok(StoreEvent::SyncUpdated { repo_id, ok, .. }) if repo_id == id_c && !ok => {
+                    return true;
+                }
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for background SyncUpdated error");
+    assert!(sync_ev);
+
+    // Bridge must have reloaded the merged head on error so local writes succeed
+    let tasks_c = store_c
+        .list_tasks(&TaskFilter {
+            repo_id: Some(id_c.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(tasks_c.iter().any(|t| t.title == "Remote task for bridge"));
+    store_c
+        .create_task(
+            &id_c,
+            CreateTaskInput {
+                title: "Post-bridge-error write".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn config_save_preserves_0600_and_0700_permissions_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_dir = tmp.path().join("restricted-config-dir");
+    let cfg_path = cfg_dir.join("config.toml");
+
+    let mut cfg = DaemonConfig {
+        auth_token: Some("super-secret-token".into()),
+        ..Default::default()
+    };
+    cfg.save(&cfg_path).unwrap();
+
+    let dir_mode = std::fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    let file_mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(file_mode, 0o600);
+
+    // Subsequent save must still preserve 0600 and leave no temp files behind
+    cfg.sync_debounce_ms = 500;
+    cfg.save(&cfg_path).unwrap();
+    let file_mode_after = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(file_mode_after, 0o600);
+
+    let entries: Vec<_> = std::fs::read_dir(&cfg_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0], "config.toml");
+}
+
+#[tokio::test]
+async fn sync_bridge_drops_cleanly_without_arc_cycle() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let store = Store::open_with_syncer(paths).unwrap();
+    let mut rx = store.subscribe();
+
+    drop(store);
+
+    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        matches!(
+            rx.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Closed)
+        )
+    })
+    .await
+    .expect("bridge task leaked Store/events sender after Store drop");
+    assert!(closed);
+}
+
+#[tokio::test]
+async fn set_ledger_mapping_validates_url_before_saving_and_cancels_pending_sync() {
+    let tmp = TempDir::new().unwrap();
+    let public_origin = tmp.path().join("public-origin.git");
+    std::fs::create_dir_all(&public_origin).unwrap();
+    run_git(&public_origin, &["init", "--bare", "--quiet"]);
+
+    let private_ledger = tmp.path().join("private-ledger.git");
+    std::fs::create_dir_all(&private_ledger).unwrap();
+    run_git(&private_ledger, &["init", "--bare", "--quiet"]);
+
+    let work_repo = tmp.path().join("work-repo");
+    init_git_repo(&work_repo);
+    run_git(
+        &work_repo,
+        &["remote", "add", "origin", public_origin.to_str().unwrap()],
+    );
+    run_git(&work_repo, &["push", "-u", "origin", "main", "--quiet"]);
+
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let cfg = DaemonConfig {
+        sync_debounce_ms: 300,
+        ..Default::default()
+    };
+    cfg.save(&paths.config_path).unwrap();
+
+    let store = Store::open_with_syncer(paths.clone()).unwrap();
+    let repo_id = store.resolve_repo_id(work_repo.to_str().unwrap()).unwrap();
+
+    // Invalid remote URLs rejected without modifying config.toml
+    assert!(
+        store
+            .set_ledger_mapping(&repo_id, Some("ext::sh -c echo".into()))
+            .is_err()
+    );
+    assert!(
+        store
+            .set_ledger_mapping(&repo_id, Some("--upload-pack=evil".into()))
+            .is_err()
+    );
+    assert!(store.ensure_repo_by_remote("ext::sh -c echo").is_err());
+    assert!(store.ensure_repo_by_remote("--upload-pack=evil").is_err());
+
+    let disk_cfg = DaemonConfig::load_or_create(&paths.config_path).unwrap();
+    assert_eq!(disk_cfg.repos.len(), 1);
+    assert_eq!(disk_cfg.repos[0].ledger_remote, None);
+
+    // Create a task (queues debounced push to public_origin), then immediately remap to private ledger
+    store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Do not leak to public origin".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store
+        .set_ledger_mapping(&repo_id, Some(private_ledger.to_str().unwrap().to_string()))
+        .unwrap();
+
+    // Wait past the 300ms debounce -> cancelled sync must NOT have pushed to public_origin
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pub_ref = Command::new("git")
+        .arg("-C")
+        .arg(&public_origin)
+        .args(["rev-parse", "--verify", "--quiet", DATA_REF])
+        .output()
+        .unwrap();
+    assert!(
+        !pub_ref.status.success(),
+        "cancelled pending sync leaked refs/tuhdoo/data to public origin"
+    );
+
+    // New private task syncs to private_ledger while public_origin stays clean
+    store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Private ledger task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store.sync_repo(&repo_id).await.unwrap();
+
+    let priv_ref = Command::new("git")
+        .arg("-C")
+        .arg(&private_ledger)
+        .args(["rev-parse", "--verify", "--quiet", DATA_REF])
+        .output()
+        .unwrap();
+    assert!(priv_ref.status.success());
+}
+
+#[test]
+fn fts_query_handles_punctuation_delimiters_and_punctuation_only_queries() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("fts-repo");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    let t_auth = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Harden auth middleware".into(),
+                labels: vec!["area:auth".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let t_ver = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Ship v1.0 release".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let t_path = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Tune busy timeout".into(),
+                description: "Update transaction handling in src/cache.rs".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let q = |raw: &str| {
+        store
+            .list_tasks(&TaskFilter {
+                repo_id: Some(repo_id.clone()),
+                query: Some(raw.into()),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+
+    let res_auth = q("area:auth");
+    assert_eq!(res_auth.len(), 1);
+    assert_eq!(res_auth[0].id, t_auth.task.id);
+
+    let res_ver = q("v1.0");
+    assert_eq!(res_ver.len(), 1);
+    assert_eq!(res_ver[0].id, t_ver.task.id);
+
+    let res_path = q("src/cache.rs");
+    assert_eq!(res_path.len(), 1);
+    assert_eq!(res_path[0].id, t_path.task.id);
+
+    // Punctuation-only queries must return 0 tasks rather than matching everything
+    assert!(q("!!!").is_empty());
+    assert!(q("--- ::: ///").is_empty());
+}
+
+#[test]
+fn cache_db_concurrent_open_succeeds_with_transactional_schema_init() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("concurrent/cache.db");
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let p = db_path.clone();
+            std::thread::spawn(move || {
+                let db = CacheDb::open(&p).expect("concurrent CacheDb::open failed");
+                let tasks = db
+                    .query_tasks(&TaskFilter::default())
+                    .expect("query after concurrent open failed");
+                assert!(tasks.is_empty());
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_repo_worktree_canonical_mirror_and_no_redundant_reloads() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new().unwrap();
+    let parent_repo = tmp.path().join("parent-repo");
+    init_git_repo(&parent_repo);
+    let parent_src = parent_repo.join("src");
+    std::fs::create_dir_all(&parent_src).unwrap();
+
+    // Nested git repository inside parent_repo
+    let nested_repo = parent_repo.join("nested-sub");
+    init_git_repo(&nested_repo);
+    let nested_dir = nested_repo.join("pkg");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+
+    // Linked worktree of parent_repo
+    let worktree_dir = tmp.path().join("parent-wt");
+    run_git(
+        &parent_repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            worktree_dir.to_str().unwrap(),
+            "-b",
+            "wt-branch",
+        ],
+    );
+
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let store = Store::open_offline(paths.clone()).unwrap();
+
+    // Attach parent first, then nested repo -> nested repo must NOT be shadowed by parent
+    let parent_id = store
+        .resolve_repo_id(parent_repo.to_str().unwrap())
+        .unwrap();
+    assert_eq!(parent_id, "parent-repo");
+
+    let nested_id = store
+        .resolve_repo_id(nested_repo.to_str().unwrap())
+        .unwrap();
+    assert_eq!(nested_id, "nested-sub");
+    assert_eq!(
+        store.resolve_repo_id(nested_dir.to_str().unwrap()).unwrap(),
+        "nested-sub"
+    );
+    assert_eq!(
+        store.resolve_repo_id(parent_src.to_str().unwrap()).unwrap(),
+        "parent-repo"
+    );
+
+    // Linked worktree resolves to parent_repo without rewriting config.toml or broadcasting RepoUpdated
+    let mut rx = store.subscribe();
+    let ino_before = std::fs::metadata(&paths.config_path).unwrap().ino();
+
+    let wt_id = store
+        .resolve_repo_id(worktree_dir.to_str().unwrap())
+        .unwrap();
+    assert_eq!(wt_id, parent_id);
+    let wt_view = store.ensure_repo_by_path(&worktree_dir).unwrap();
+    assert_eq!(wt_view.id, parent_id);
+
+    let ino_after = std::fs::metadata(&paths.config_path).unwrap().ino();
+    assert_eq!(
+        ino_before, ino_after,
+        "config.toml must not be rewritten for an already-loaded repo"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "RepoUpdated must not be broadcast for an already-loaded repo"
+    );
+
+    // Remote mirror path is stored canonicalized
+    let bare = tmp.path().join("bare-origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, &["init", "--bare", "--quiet"]);
+    let remote_url = format!("file://{}", bare.display());
+    let remote_view = store.ensure_repo_by_remote(&remote_url).unwrap();
+    let stored_path = Path::new(&remote_view.local_path);
+    assert_eq!(stored_path, stored_path.canonicalize().unwrap().as_path());
+}
+
+#[test]
+fn epic_color_validation_and_deleted_epic_join_filter() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("epic-opt-repo");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    // Invalid hex colors rejected
+    assert!(
+        store
+            .upsert_epic(
+                &repo_id,
+                UpsertEpicInput {
+                    title: Some("Bad Color".into()),
+                    color: Some(Some("url(javascript:alert(1))".into())),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .upsert_epic(
+                &repo_id,
+                UpsertEpicInput {
+                    title: Some("Bad Color 2".into()),
+                    color: Some(Some("blue".into())),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+
+    // Valid hex color accepted and joined onto tasks
+    let epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                title: Some("Live Epic".into()),
+                color: Some(Some("#a855f7".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let task = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Task under epic".into(),
+                epic_id: Some(epic.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(task.task.epic_title.as_deref(), Some("Live Epic"));
+    assert_eq!(task.task.epic_color.as_deref(), Some("#a855f7"));
+
+    // Soft-delete the epic in Git and reload -> query_tasks & get_task omit deleted epic metadata
+    let git_repo = GitRepo::discover(&repo_dir).unwrap();
+    let (head, mut state) = git_repo.read_local_state().unwrap().unwrap();
+    let epic_ulid: EntityId = epic.id.parse().unwrap();
+    let now = system_now_ms();
+    state
+        .epics
+        .get_mut(&epic_ulid)
+        .unwrap()
+        .deleted_at
+        .set(Some(now), Hlc::new(now + 10_000, 0, "deleter"));
+    git_repo
+        .write_state(&state, &[&head], "soft-delete epic")
+        .unwrap();
+    store.reload_repo_from_git(&repo_id).unwrap();
+
+    let listed = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].epic_title, None);
+    assert_eq!(listed[0].epic_color, None);
+
+    let detail = store
+        .get_task(Some(&repo_id), &task.task.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.task.epic_title, None);
+    assert_eq!(detail.task.epic_color, None);
 }

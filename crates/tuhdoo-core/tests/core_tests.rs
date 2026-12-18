@@ -276,6 +276,104 @@ fn offline_display_id_collision_resolves_deterministically() {
     assert_eq!(merge_states(None, &m_ab, &m_ab), m_ab);
 }
 
+#[test]
+fn repo_state_max_hlc_covers_every_lww_field() {
+    let empty = RepoState::new("TUH");
+    assert_eq!(empty.max_hlc(), None);
+
+    let base_ts = Hlc::new(1_000, 0, "base");
+    let mut base_state = RepoState::new("TUH");
+    base_state
+        .meta
+        .ensure_label("ops", Some("#10b981"), &base_ts);
+    let epic_id = EntityId::from_parts(1_000, 1);
+    base_state
+        .epics
+        .insert(epic_id, Epic::new(epic_id, "Epic", base_ts.clone()));
+    let task_id = EntityId::from_parts(1_000, 2);
+    base_state.tasks.insert(
+        task_id,
+        Task::new(
+            task_id,
+            1,
+            "TUH-1",
+            "Task",
+            TaskStatus::Ready,
+            base_ts.clone(),
+        ),
+    );
+    assert_eq!(base_state.max_hlc(), Some(&base_ts));
+
+    let check = |mutator: fn(&mut RepoState, Hlc)| {
+        let mut s = base_state.clone();
+        let high = Hlc::new(9_999_999, 42, "skewed");
+        mutator(&mut s, high.clone());
+        assert_eq!(s.max_hlc(), Some(&high));
+    };
+
+    // Meta.labels (2 LWW fields)
+    check(|s, ts| {
+        s.meta.labels.get_mut("ops").unwrap().color.ts = ts;
+    });
+    check(|s, ts| {
+        s.meta.labels.get_mut("ops").unwrap().deleted_at.ts = ts;
+    });
+
+    // Epic (6 LWW fields)
+    check(|s, ts| s.epics.values_mut().next().unwrap().title.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().description.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().status.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().priority.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().color.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().deleted_at.ts = ts);
+
+    // Task (13 LWW fields)
+    check(|s, ts| s.tasks.values_mut().next().unwrap().seq.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().display_id.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().title.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().description.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().status.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().priority.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().epic_id.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().blocked_reason.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().blocked_by.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().labels.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().active_agent.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().closed_at.ts = ts);
+    check(|s, ts| s.tasks.values_mut().next().unwrap().deleted_at.ts = ts);
+}
+
+#[test]
+fn notes_jsonl_deduplicates_by_id_with_differing_created_at() {
+    let entity_id = EntityId::from_parts(1_000, 1);
+    let dup_id = EntityId::from_parts(2_000, 7);
+    let other_id = EntityId::from_parts(1_500, 3);
+
+    let older_copy = Note::new(dup_id, entity_id, "you", false, "copy a", 1_000);
+    let middle = Note::new(other_id, entity_id, "you", false, "middle", 1_500);
+    let newer_copy = Note::new(dup_id, entity_id, "you", false, "copy b", 2_000);
+
+    // Encode deduplicates even when another note separates the two copies by created_at
+    let encoded_ab =
+        encode_notes_jsonl(&[older_copy.clone(), middle.clone(), newer_copy.clone()]).unwrap();
+    let encoded_ba =
+        encode_notes_jsonl(&[newer_copy.clone(), middle.clone(), older_copy.clone()]).unwrap();
+    assert_eq!(encoded_ab, encoded_ba);
+    let decoded = decode_notes_jsonl(&encoded_ab).unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0], middle);
+    assert_eq!(decoded[1], newer_copy);
+
+    // Raw JSONL with non-adjacent duplicate IDs also deduplicates on decode
+    let mut raw = Vec::new();
+    for note in [&older_copy, &middle, &newer_copy] {
+        serde_json::to_writer(&mut raw, note).unwrap();
+        raw.push(b'\n');
+    }
+    let decoded_raw = decode_notes_jsonl(&raw).unwrap();
+    assert_eq!(decoded_raw, vec![middle, newer_copy]);
+}
+
 // ---------------------------------------------------------------------------
 // Property-based tests (CRDT algebraic laws)
 // ---------------------------------------------------------------------------

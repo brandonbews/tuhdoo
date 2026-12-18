@@ -10,16 +10,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tuhdoo_core::{
-    ActiveAgent, EntityId, Epic, EpicStatus, HlcClock, Note, Priority, RepoState, Task, TaskStatus,
-    is_valid_hex_color, merge_states, normalize_label, normalize_labels, system_now_ms,
+    ActiveAgent, DATA_REF, EntityId, Epic, EpicStatus, HlcClock, Note, Priority, RepoState, Task,
+    TaskStatus, is_valid_hex_color, merge_states, normalize_label, normalize_labels, system_now_ms,
 };
 use tuhdoo_git::{
     BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, V0ImportReport, ensure_ledger_mirror,
-    import_v0_branch, sync_once,
+    import_v0_branch, sync_once, validate_remote_url,
 };
 
 /// Live change event broadcast to SSE subscribers (Web UI tabs / Tailscale clients).
@@ -172,48 +172,84 @@ impl Store {
         store.preload_registered_repos();
 
         // Bridge background sync notifications into cache refresh + SSE events.
-        let store_clone = store.clone();
+        // Hold only a Weak reference to `StoreInner` so dropping all `Store` handles
+        // tears down `BackgroundSyncer` and exits this task cleanly.
+        let inner_weak: Weak<Mutex<StoreInner>> = Arc::downgrade(&store.inner);
+        let bridge_events = events.clone();
         let mut rx = syncer.subscribe();
         tokio::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
-                let now = system_now_ms();
-                match ev.outcome {
-                    Ok(kind) => {
-                        if matches!(
-                            kind,
-                            SyncOutcomeKind::FastForwarded | SyncOutcomeKind::Merged
-                        ) {
-                            let _ = store_clone.reload_repo_from_git(&ev.repo_id);
-                        }
-                        if let Ok(guard) = store_clone.inner.lock() {
-                            let head = guard
-                                .loaded
-                                .get(&ev.repo_id)
-                                .and_then(|r| r.head_oid.as_deref());
-                            let _ =
-                                guard
-                                    .cache
-                                    .update_sync_status(&ev.repo_id, head, Some(now), None);
-                        }
-                        let _ = events.send(StoreEvent::SyncUpdated {
-                            repo_id: ev.repo_id,
-                            ok: true,
-                            detail: format!("{kind:?}").to_lowercase(),
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let Some(inner) = inner_weak.upgrade() else {
+                            break;
+                        };
+                        let repo_id = ev.repo_id;
+                        let outcome = ev.outcome;
+                        let now = system_now_ms();
+                        let repo_id_for_blocking = repo_id.clone();
+                        let outcome_for_blocking = outcome.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = reload_repo_inner(&inner, &repo_id_for_blocking, false);
+                            if let Ok(guard) = inner.lock() {
+                                let head = guard
+                                    .loaded
+                                    .get(&repo_id_for_blocking)
+                                    .and_then(|r| r.head_oid.as_deref());
+                                match &outcome_for_blocking {
+                                    Ok(_) => {
+                                        let _ = guard.cache.update_sync_status(
+                                            &repo_id_for_blocking,
+                                            head,
+                                            Some(now),
+                                            None,
+                                        );
+                                    }
+                                    Err(msg) => {
+                                        let _ = guard.cache.update_sync_status(
+                                            &repo_id_for_blocking,
+                                            head,
+                                            None,
+                                            Some(msg),
+                                        );
+                                    }
+                                }
+                            }
+                        })
+                        .await;
+                        let (ok, detail) = match outcome {
+                            Ok(kind) => (true, format!("{kind:?}").to_lowercase()),
+                            Err(msg) => (false, msg),
+                        };
+                        let _ = bridge_events.send(StoreEvent::SyncUpdated {
+                            repo_id,
+                            ok,
+                            detail,
                         });
                     }
-                    Err(msg) => {
-                        if let Ok(guard) = store_clone.inner.lock() {
-                            let _ =
-                                guard
-                                    .cache
-                                    .update_sync_status(&ev.repo_id, None, None, Some(&msg));
-                        }
-                        let _ = events.send(StoreEvent::SyncUpdated {
-                            repo_id: ev.repo_id,
-                            ok: false,
-                            detail: msg,
-                        });
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            skipped,
+                            "sync event bridge lagged; refreshing repositories from git"
+                        );
+                        let Some(inner) = inner_weak.upgrade() else {
+                            break;
+                        };
+                        let events_clone = bridge_events.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let repo_ids: Vec<String> = match inner.lock() {
+                                Ok(g) => g.config.repos.iter().map(|r| r.id.clone()).collect(),
+                                Err(_) => return,
+                            };
+                            for repo_id in repo_ids {
+                                if matches!(reload_repo_inner(&inner, &repo_id, false), Ok(true)) {
+                                    let _ = events_clone.send(StoreEvent::RepoUpdated { repo_id });
+                                }
+                            }
+                        })
+                        .await;
                     }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
@@ -261,11 +297,30 @@ impl Store {
     /// If the repo has no local `refs/tuhdoo/data` yet, performs a best-effort
     /// initial fetch from its remote so fresh clones immediately see existing tasks.
     pub fn ensure_repo_by_path(&self, path: &Path) -> Result<RepoView, StoreError> {
-        let git_repo = GitRepo::discover(path)?;
+        let dir = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let git_repo = GitRepo::discover(dir)?;
+        self.ensure_discovered_repo(git_repo)
+    }
+
+    fn ensure_discovered_repo(&self, git_repo: GitRepo) -> Result<RepoView, StoreError> {
         let entry = {
             let mut g = self.inner.lock().unwrap();
-            let entry = g.config.register_discovered(&git_repo);
-            g.config.save(&g.paths.config_path)?;
+            if let Some(existing) = g.config.find_repo_by_local_path(git_repo.path()).cloned() {
+                let is_loaded = g.loaded.contains_key(&existing.id);
+                drop(g);
+                if !is_loaded {
+                    self.reload_repo_from_git(&existing.id)?;
+                }
+                return self.get_repo_view(&existing.id);
+            }
+            let mut next_config = g.config.clone();
+            let entry = next_config.register_discovered(&git_repo);
+            next_config.save(&g.paths.config_path)?;
+            g.config = next_config;
             entry
         };
         self.reload_repo_from_git(&entry.id)?;
@@ -279,15 +334,54 @@ impl Store {
     /// Register a remote Git URL directly via a lightweight bare mirror (ideal for hosted mode).
     pub fn ensure_repo_by_remote(&self, remote_url: &str) -> Result<RepoView, StoreError> {
         let url = remote_url.trim();
-        let mirror_path = {
+        validate_remote_url(url)?;
+
+        let mirrors_dir = {
             let g = self.inner.lock().unwrap();
-            let mirror = ensure_ledger_mirror(&g.paths.mirrors_dir, url)?;
-            mirror.path().to_path_buf()
+            if let Some(existing) = g
+                .config
+                .repos
+                .iter()
+                .find(|r| r.ledger_remote.as_deref() == Some(url))
+                .cloned()
+                && g.loaded.contains_key(&existing.id)
+            {
+                drop(g);
+                return self.get_repo_view(&existing.id);
+            }
+            g.paths.mirrors_dir.clone()
         };
+
+        let mirror = ensure_ledger_mirror(&mirrors_dir, url)?;
+        let mirror_path = mirror
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| mirror.path().to_path_buf());
+
         let entry = {
             let mut g = self.inner.lock().unwrap();
-            let entry = g.config.register_remote(url, mirror_path);
-            g.config.save(&g.paths.config_path)?;
+            if let Some(existing) = g
+                .config
+                .find_repo_by_local_path(&mirror_path)
+                .or_else(|| {
+                    g.config
+                        .repos
+                        .iter()
+                        .find(|r| r.ledger_remote.as_deref() == Some(url))
+                })
+                .cloned()
+            {
+                let is_loaded = g.loaded.contains_key(&existing.id);
+                drop(g);
+                if !is_loaded {
+                    self.reload_repo_from_git(&existing.id)?;
+                }
+                return self.get_repo_view(&existing.id);
+            }
+            let mut next_config = g.config.clone();
+            let entry = next_config.register_remote(url, mirror_path);
+            next_config.save(&g.paths.config_path)?;
+            g.config = next_config;
             entry
         };
         self.reload_repo_from_git(&entry.id)?;
@@ -339,9 +433,10 @@ impl Store {
             return Ok(report);
         }
 
-        let git_repo = {
+        {
             let mut g = self.inner.lock().unwrap();
-            let loaded = g
+            let inner = &mut *g;
+            let loaded = inner
                 .loaded
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
@@ -355,15 +450,19 @@ impl Store {
                     report.tasks_imported
                 ),
             )?;
+            let now = system_now_ms();
+            if let Some(max_ts) = merged.max_hlc() {
+                inner.clock.observe(max_ts, now);
+            }
             loaded.head_oid = Some(new_oid.clone());
-            loaded.state = merged.clone();
+            loaded.state = merged;
             let git_repo = loaded.git_repo.clone();
-            g.cache.rebuild_repo(&repo_id, Some(&new_oid), &merged)?;
-            git_repo
-        };
-
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(repo_id.clone(), git_repo);
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
         }
         let _ = self.events.send(StoreEvent::RepoUpdated { repo_id });
         Ok(report)
@@ -380,7 +479,7 @@ impl Store {
         }
         {
             let g = self.inner.lock().unwrap();
-            if let Some(found) = g.config.find_repo(trimmed) {
+            if let Some(found) = g.config.find_repo_by_key(trimmed) {
                 return Ok(found.id.clone());
             }
         }
@@ -390,8 +489,28 @@ impl Store {
         }
         let path = Path::new(trimmed);
         if path.exists() {
-            let view = self.ensure_repo_by_path(path)?;
+            let dir = if path.is_file() {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            };
+            let git_repo = GitRepo::discover(dir)?;
+            {
+                let g = self.inner.lock().unwrap();
+                if let Some(found) = g.config.find_repo_by_local_path(git_repo.path())
+                    && g.loaded.contains_key(&found.id)
+                {
+                    return Ok(found.id.clone());
+                }
+            }
+            let view = self.ensure_discovered_repo(git_repo)?;
             return Ok(view.id);
+        }
+        {
+            let g = self.inner.lock().unwrap();
+            if let Some(found) = g.config.find_repo(trimmed) {
+                return Ok(found.id.clone());
+            }
         }
         Err(StoreError::RepoNotFound(trimmed.to_string()))
     }
@@ -457,40 +576,42 @@ impl Store {
         let repo_id = self.resolve_repo_id(repo_arg)?;
         self.ensure_loaded(&repo_id)?;
 
-        let (norm, git_repo) = {
+        let norm = {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let ts = g.clock.tick(now);
+            let ts = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
 
-            let norm = loaded
-                .state
+            let mut next_state = loaded.state.clone();
+            let norm = next_state
                 .meta
                 .ensure_label(name, color, &ts)
                 .ok_or_else(|| StoreError::InvalidInput("label name cannot be empty".into()))?;
 
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
             let new_oid = loaded.git_repo.write_state(
-                &loaded.state,
+                &next_state,
                 &parents,
                 &format!("tuhdoo: upsert label {norm}"),
             )?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
-            (norm, git_repo)
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
+            norm
         };
 
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(repo_id.clone(), git_repo);
-        }
         let _ = self.events.send(StoreEvent::RepoUpdated {
             repo_id: repo_id.clone(),
         });
@@ -507,17 +628,19 @@ impl Store {
         let norm = normalize_label(name)
             .ok_or_else(|| StoreError::InvalidInput("label name cannot be empty".into()))?;
 
-        let git_repo = {
+        {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let ts = g.clock.tick(now);
+            let ts = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
 
-            let removed_meta = match loaded.state.meta.labels.get_mut(&norm) {
+            let mut next_state = loaded.state.clone();
+            let removed_meta = match next_state.meta.labels.get_mut(&norm) {
                 Some(def) if !def.is_deleted() => {
                     def.deleted_at.set(Some(now), ts.clone());
                     true
@@ -525,7 +648,7 @@ impl Store {
                 _ => false,
             };
             let mut removed_any_task = false;
-            for task in loaded.state.tasks.values_mut() {
+            for task in next_state.tasks.values_mut() {
                 if task.labels.value.iter().any(|l| l == &norm) {
                     let next: Vec<String> = task
                         .labels
@@ -545,22 +668,22 @@ impl Store {
 
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
             let new_oid = loaded.git_repo.write_state(
-                &loaded.state,
+                &next_state,
                 &parents,
                 &format!("tuhdoo: delete label {norm}"),
             )?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
-            git_repo
-        };
-
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(repo_id.clone(), git_repo);
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
         }
+
         let _ = self.events.send(StoreEvent::RepoUpdated { repo_id });
         Ok(())
     }
@@ -572,18 +695,37 @@ impl Store {
         ledger_remote: Option<String>,
     ) -> Result<RepoView, StoreError> {
         let repo_id = self.resolve_repo_id(repo_arg)?;
+        let normalized_remote = ledger_remote
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(ref remote) = normalized_remote {
+            validate_remote_url(remote)?;
+            let mirrors_dir = {
+                let g = self.inner.lock().unwrap();
+                g.paths.mirrors_dir.clone()
+            };
+            ensure_ledger_mirror(&mirrors_dir, remote)?;
+        }
+
         {
             let mut g = self.inner.lock().unwrap();
-            let entry = g
-                .config
-                .find_repo_mut(&repo_id)
+            let mut next_config = g.config.clone();
+            let entry = next_config
+                .repos
+                .iter_mut()
+                .find(|r| r.id == repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
-            entry.ledger_remote = ledger_remote
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            g.config.save(&g.paths.config_path)?;
+            entry.ledger_remote = normalized_remote;
+            next_config.save(&g.paths.config_path)?;
+            g.config = next_config;
+            // Cancel any pending sync for the old storage target while still holding
+            // the lock so no concurrent mark_dirty for the old target can follow cancel.
+            if let Some(syncer) = &self.syncer {
+                syncer.cancel(&repo_id);
+            }
+            reload_repo_locked(&mut g, &repo_id, true)?;
         }
-        self.reload_repo_from_git(&repo_id)?;
         self.try_initial_remote_fetch(&repo_id);
         let _ = self.events.send(StoreEvent::RepoUpdated {
             repo_id: repo_id.clone(),
@@ -604,12 +746,14 @@ impl Store {
             loaded.git_repo.clone()
         };
 
-        if let Ok(outcome) = sync_once(&git_repo, None)
+        let result = sync_once(&git_repo, None);
+        let reloaded = reload_repo_inner(&self.inner, repo_id, false);
+        if let Ok(outcome) = result
             && matches!(
                 outcome,
                 SyncOutcome::FastForwarded(_) | SyncOutcome::Merged(_)
             )
-            && self.reload_repo_from_git(repo_id).is_ok()
+            && reloaded.is_ok()
         {
             let now = system_now_ms();
             if let Ok(g) = self.inner.lock() {
@@ -627,43 +771,7 @@ impl Store {
     }
 
     pub fn reload_repo_from_git(&self, repo_id: &str) -> Result<(), StoreError> {
-        let mut g = self.inner.lock().unwrap();
-        let entry = g
-            .config
-            .repos
-            .iter()
-            .find(|r| r.id == repo_id)
-            .cloned()
-            .ok_or_else(|| StoreError::RepoNotFound(repo_id.to_string()))?;
-
-        let git_repo = Self::open_storage_git_repo(&g.paths, &entry)?;
-        let (head_oid, state) = match git_repo.read_local_state()? {
-            Some((oid, state)) => (Some(oid), state),
-            None => (None, RepoState::new(&entry.prefix)),
-        };
-
-        // Observe highest HLC from loaded state so local clock stays ahead.
-        let now = system_now_ms();
-        for def in state.meta.labels.values() {
-            g.clock.observe(&def.color.ts, now);
-            g.clock.observe(&def.deleted_at.ts, now);
-        }
-        for task in state.tasks.values() {
-            g.clock.observe(&task.title.ts, now);
-            g.clock.observe(&task.status.ts, now);
-            g.clock.observe(&task.description.ts, now);
-            g.clock.observe(&task.labels.ts, now);
-        }
-
-        g.cache.rebuild_repo(repo_id, head_oid.as_deref(), &state)?;
-        g.loaded.insert(
-            repo_id.to_string(),
-            LoadedRepo {
-                git_repo,
-                head_oid,
-                state,
-            },
-        );
+        reload_repo_inner(&self.inner, repo_id, true)?;
         Ok(())
     }
 
@@ -686,15 +794,33 @@ impl Store {
         repo_arg: &str,
         input: UpsertEpicInput,
     ) -> Result<EpicView, StoreError> {
+        let normalized_color: Option<Option<String>> = match input.color {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else if is_valid_hex_color(trimmed) {
+                    Some(Some(trimmed.to_string()))
+                } else {
+                    return Err(StoreError::InvalidInput(format!(
+                        "invalid hex color: {trimmed} (expected #RGB or #RRGGBB)"
+                    )));
+                }
+            }
+        };
+
         let repo_id = self.resolve_repo_id(repo_arg)?;
         self.ensure_loaded(&repo_id)?;
 
-        let (epic_id, git_repo) = {
+        let epic_id = {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let ts = g.clock.tick(now);
+            let ts = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
@@ -705,8 +831,9 @@ impl Store {
                 None => EntityId::new_at(now),
             };
 
-            let is_new = !loaded.state.epics.contains_key(&epic_id);
-            let epic = match loaded.state.epics.get_mut(&epic_id) {
+            let mut next_state = loaded.state.clone();
+            let is_new = !next_state.epics.contains_key(&epic_id);
+            let epic = match next_state.epics.get_mut(&epic_id) {
                 Some(existing) => existing,
                 None => {
                     let title = input
@@ -717,11 +844,10 @@ impl Store {
                         .ok_or_else(|| {
                             StoreError::InvalidInput("epic title is required when creating".into())
                         })?;
-                    loaded
-                        .state
+                    next_state
                         .epics
                         .insert(epic_id, Epic::new(epic_id, title, ts.clone()));
-                    loaded.state.epics.get_mut(&epic_id).unwrap()
+                    next_state.epics.get_mut(&epic_id).unwrap()
                 }
             };
 
@@ -735,7 +861,7 @@ impl Store {
                 if let Some(prio) = input.priority {
                     epic.priority.value = prio;
                 }
-                if let Some(color) = input.color {
+                if let Some(color) = normalized_color {
                     epic.color.value = color;
                 }
             } else {
@@ -756,7 +882,7 @@ impl Store {
                 if let Some(prio) = input.priority {
                     epic.priority.set(prio, ts.clone());
                 }
-                if let Some(color) = input.color {
+                if let Some(color) = normalized_color {
                     epic.color.set(color, ts.clone());
                 }
             }
@@ -765,19 +891,20 @@ impl Store {
             let new_oid =
                 loaded
                     .git_repo
-                    .write_state(&loaded.state, &parents, "tuhdoo: upsert epic")?;
+                    .write_state(&next_state, &parents, "tuhdoo: upsert epic")?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
-            (epic_id, git_repo)
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
+            epic_id
         };
 
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(repo_id.clone(), git_repo);
-        }
         let _ = self.events.send(StoreEvent::EpicChanged {
             repo_id: repo_id.clone(),
             epic_id: epic_id.to_string(),
@@ -818,12 +945,13 @@ impl Store {
         let repo_id = self.resolve_repo_id(repo_arg)?;
         self.ensure_loaded(&repo_id)?;
 
-        let (task_id, git_repo) = {
+        let task_id = {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let ts = g.clock.tick(now);
+            let ts = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
@@ -857,12 +985,13 @@ impl Store {
             blocked_by_ids.sort();
             blocked_by_ids.dedup();
 
+            let mut next_state = loaded.state.clone();
             let normalized_labels = normalize_labels(&input.labels);
             if !normalized_labels.is_empty() {
-                loaded.state.meta.ensure_labels(&normalized_labels, &ts);
+                next_state.meta.ensure_labels(&normalized_labels, &ts);
             }
 
-            let (seq, display_id) = loaded.state.meta.allocate_seq();
+            let (seq, display_id) = next_state.meta.allocate_seq();
             let task_id = EntityId::new_at(now);
             let status = input.status.unwrap_or(TaskStatus::Inbox);
             let mut task = Task::new(task_id, seq, display_id, title, status, ts);
@@ -885,26 +1014,27 @@ impl Store {
                 task.labels.value = normalized_labels;
             }
 
-            loaded.state.tasks.insert(task_id, task);
+            next_state.tasks.insert(task_id, task);
 
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
             let new_oid = loaded.git_repo.write_state(
-                &loaded.state,
+                &next_state,
                 &parents,
                 &format!("tuhdoo: create task {seq}"),
             )?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
-            (task_id, git_repo)
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
+            task_id
         };
 
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(repo_id.clone(), git_repo);
-        }
         let _ = self.events.send(StoreEvent::TaskChanged {
             repo_id: repo_id.clone(),
             task_id: task_id.to_string(),
@@ -932,12 +1062,13 @@ impl Store {
         };
         self.ensure_loaded(&resolved_repo)?;
 
-        let (task_id, git_repo) = {
+        let task_id = {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let ts = g.clock.tick(now);
+            let ts = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&resolved_repo)
                 .ok_or_else(|| StoreError::RepoNotFound(resolved_repo.clone()))?;
@@ -988,8 +1119,8 @@ impl Store {
 
             let parsed_labels: Option<Vec<String>> = patch.labels.as_ref().map(normalize_labels);
 
-            let task = loaded
-                .state
+            let mut next_state = loaded.state.clone();
+            let task = next_state
                 .tasks
                 .get_mut(&task_id)
                 .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?;
@@ -1061,26 +1192,27 @@ impl Store {
 
             let display_id = task.display_id.value.clone();
             if let Some(ref labels) = parsed_labels {
-                loaded.state.meta.ensure_labels(labels, &ts);
+                next_state.meta.ensure_labels(labels, &ts);
             }
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
             let new_oid = loaded.git_repo.write_state(
-                &loaded.state,
+                &next_state,
                 &parents,
                 &format!("tuhdoo: update {display_id}"),
             )?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&resolved_repo, Some(&new_oid), &state_clone)?;
-            (task_id, git_repo)
+            inner
+                .cache
+                .rebuild_repo(&resolved_repo, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(resolved_repo.clone(), git_repo);
+            }
+            task_id
         };
 
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(resolved_repo.clone(), git_repo);
-        }
         let _ = self.events.send(StoreEvent::TaskChanged {
             repo_id: resolved_repo.clone(),
             task_id: task_id.to_string(),
@@ -1114,12 +1246,13 @@ impl Store {
         };
         self.ensure_loaded(&resolved_repo)?;
 
-        let (note, git_repo) = {
+        let note = {
             let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
             let now = system_now_ms();
-            let _ = g.clock.tick(now);
+            let _ = inner.clock.tick(now);
 
-            let loaded = g
+            let loaded = inner
                 .loaded
                 .get_mut(&resolved_repo)
                 .ok_or_else(|| StoreError::RepoNotFound(resolved_repo.clone()))?;
@@ -1143,25 +1276,26 @@ impl Store {
                 body,
                 now,
             );
-            loaded.state.add_note(note.clone());
+            let mut next_state = loaded.state.clone();
+            next_state.add_note(note.clone());
 
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
-            let new_oid =
-                loaded
-                    .git_repo
-                    .write_state(&loaded.state, &parents, "tuhdoo: add note")?;
+            let new_oid = loaded
+                .git_repo
+                .write_state(&next_state, &parents, "tuhdoo: add note")?;
             loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
 
             let git_repo = loaded.git_repo.clone();
-            let state_clone = loaded.state.clone();
-            g.cache
-                .rebuild_repo(&resolved_repo, Some(&new_oid), &state_clone)?;
-            (note, git_repo)
+            inner
+                .cache
+                .rebuild_repo(&resolved_repo, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(resolved_repo.clone(), git_repo);
+            }
+            note
         };
 
-        if let Some(syncer) = &self.syncer {
-            syncer.mark_dirty(resolved_repo.clone(), git_repo);
-        }
         let _ = self.events.send(StoreEvent::NoteAdded {
             repo_id: resolved_repo,
             entity_id: note.entity_id.to_string(),
@@ -1182,29 +1316,42 @@ impl Store {
                 .clone()
         };
 
-        let outcome = if let Some(syncer) = &self.syncer {
-            syncer.force_sync(repo_id.clone(), git_repo).await?
+        let sync_result = if let Some(syncer) = &self.syncer {
+            syncer.force_sync(repo_id.clone(), git_repo).await
         } else {
             tokio::task::spawn_blocking(move || sync_once(&git_repo, None))
                 .await
-                .map_err(|e| StoreError::InvalidInput(e.to_string()))??
+                .map_err(|e| tuhdoo_git::GitError::Parse(e.to_string()))?
         };
 
-        if matches!(
-            outcome,
-            SyncOutcome::FastForwarded(_) | SyncOutcome::Merged(_)
-        ) {
-            self.reload_repo_from_git(&repo_id)?;
-        }
+        let inner_for_reload = self.inner.clone();
+        let repo_id_for_reload = repo_id.clone();
+        let reload_res = tokio::task::spawn_blocking(move || {
+            reload_repo_inner(&inner_for_reload, &repo_id_for_reload, false)
+        })
+        .await
+        .map_err(|e| StoreError::InvalidInput(e.to_string()))?;
 
-        let now = system_now_ms();
-        {
-            let g = self.inner.lock().unwrap();
-            let head = g.loaded.get(&repo_id).and_then(|r| r.head_oid.as_deref());
-            g.cache
-                .update_sync_status(&repo_id, head, Some(now), None)?;
+        match sync_result {
+            Ok(outcome) => {
+                reload_res?;
+                let now = system_now_ms();
+                let g = self.inner.lock().unwrap();
+                let head = g.loaded.get(&repo_id).and_then(|r| r.head_oid.as_deref());
+                g.cache
+                    .update_sync_status(&repo_id, head, Some(now), None)?;
+                Ok(outcome.kind())
+            }
+            Err(err) => {
+                let _ = reload_res;
+                let msg = err.to_string();
+                if let Ok(g) = self.inner.lock() {
+                    let head = g.loaded.get(&repo_id).and_then(|r| r.head_oid.as_deref());
+                    let _ = g.cache.update_sync_status(&repo_id, head, None, Some(&msg));
+                }
+                Err(StoreError::Git(err))
+            }
         }
-        Ok(outcome.kind())
     }
 
     fn ensure_loaded(&self, repo_id: &str) -> Result<(), StoreError> {
@@ -1217,4 +1364,68 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn reload_repo_inner(
+    inner: &Arc<Mutex<StoreInner>>,
+    repo_id: &str,
+    force: bool,
+) -> Result<bool, StoreError> {
+    let mut g = inner.lock().unwrap();
+    reload_repo_locked(&mut g, repo_id, force)
+}
+
+/// Reload `repo_id` from Git and rebuild its SQLite rows.
+///
+/// When `force` is `false`, returns `Ok(false)` without reading blobs or rebuilding SQLite
+/// if the repo is already loaded and its on-disk `refs/tuhdoo/data` OID is unchanged.
+fn reload_repo_locked(g: &mut StoreInner, repo_id: &str, force: bool) -> Result<bool, StoreError> {
+    let entry = g
+        .config
+        .repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .cloned()
+        .ok_or_else(|| StoreError::RepoNotFound(repo_id.to_string()))?;
+
+    let git_repo = if force {
+        Store::open_storage_git_repo(&g.paths, &entry)?
+    } else {
+        match g.loaded.get(repo_id) {
+            Some(loaded) => loaded.git_repo.clone(),
+            None => Store::open_storage_git_repo(&g.paths, &entry)?,
+        }
+    };
+
+    let disk_oid = git_repo.resolve_ref(DATA_REF)?;
+    if !force
+        && let Some(loaded) = g.loaded.get(repo_id)
+        && loaded.head_oid == disk_oid
+    {
+        return Ok(false);
+    }
+
+    let (head_oid, state) = match disk_oid {
+        Some(oid) => {
+            let state = git_repo.read_state(&oid)?;
+            (Some(oid), state)
+        }
+        None => (None, RepoState::new(&entry.prefix)),
+    };
+
+    let now = system_now_ms();
+    if let Some(max_ts) = state.max_hlc() {
+        g.clock.observe(max_ts, now);
+    }
+
+    g.cache.rebuild_repo(repo_id, head_oid.as_deref(), &state)?;
+    g.loaded.insert(
+        repo_id.to_string(),
+        LoadedRepo {
+            git_repo,
+            head_oid,
+            state,
+        },
+    );
+    Ok(true)
 }

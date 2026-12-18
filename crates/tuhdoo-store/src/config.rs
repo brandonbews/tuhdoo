@@ -2,6 +2,7 @@
 
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tuhdoo_core::{EntityId, derive_prefix_from_repo_name, normalize_prefix};
 use tuhdoo_git::GitRepo;
@@ -127,31 +128,113 @@ impl DaemonConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), StoreError> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(parent)?;
+            }
         }
         let body = toml::to_string_pretty(self)?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, body)?;
-        std::fs::rename(&tmp, path)?;
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config.toml");
+        let tmp_name = format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            EntityId::new()
+        );
+        let tmp = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+            _ => PathBuf::from(tmp_name),
+        };
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        if let Err(err) = file
+            .write_all(body.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        drop(file);
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
+    }
+
+    /// Find an already-registered repo by id, display name, or exact ledger remote URL.
+    pub fn find_repo_by_key(&self, query: &str) -> Option<&RepoEntry> {
+        let q = query.trim();
+        self.repos.iter().find(|r| {
+            r.id.eq_ignore_ascii_case(q)
+                || r.name.eq_ignore_ascii_case(q)
+                || r.ledger_remote.as_deref() == Some(q)
+        })
+    }
+
+    /// Find an already-registered repo matching an exact canonical repository root path.
+    pub fn find_repo_by_local_path(&self, local_path: &Path) -> Option<&RepoEntry> {
+        let target = local_path
+            .canonicalize()
+            .unwrap_or_else(|_| local_path.to_path_buf());
+        self.repos.iter().find(|r| {
+            r.local_path == target
+                || r.local_path
+                    .canonicalize()
+                    .is_ok_and(|canon| canon == target)
+        })
     }
 
     /// Find an already-registered repo by id, display name, or any path inside its checkout.
     pub fn find_repo(&self, query: &str) -> Option<&RepoEntry> {
         let q = query.trim();
-        if let Some(found) = self.repos.iter().find(|r| {
-            r.id.eq_ignore_ascii_case(q)
-                || r.name.eq_ignore_ascii_case(q)
-                || r.ledger_remote.as_deref() == Some(q)
-        }) {
+        if let Some(found) = self.find_repo_by_key(q) {
             return Some(found);
         }
         let p = Path::new(q);
+        if p.exists() {
+            let dir = if p.is_file() {
+                p.parent().unwrap_or(p)
+            } else {
+                p
+            };
+            if let Ok(git_repo) = GitRepo::discover(dir) {
+                return self.find_repo_by_local_path(git_repo.path());
+            }
+        }
         let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         self.repos
             .iter()
-            .find(|r| canon == r.local_path || canon.starts_with(&r.local_path))
+            .filter_map(|r| {
+                let r_canon = r
+                    .local_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| r.local_path.clone());
+                (canon == r_canon || canon.starts_with(&r_canon)).then_some((r, r_canon))
+            })
+            .max_by_key(|(_, r_canon)| r_canon.as_os_str().len())
+            .map(|(r, _)| r)
     }
 
     pub fn find_repo_mut(&mut self, query: &str) -> Option<&mut RepoEntry> {
@@ -161,8 +244,11 @@ impl DaemonConfig {
 
     /// Register a discovered `GitRepo` if not already tracked; returns the entry.
     pub fn register_discovered(&mut self, git_repo: &GitRepo) -> RepoEntry {
-        let local_path = git_repo.path().to_path_buf();
-        if let Some(existing) = self.repos.iter().find(|r| r.local_path == local_path) {
+        let local_path = git_repo
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| git_repo.path().to_path_buf());
+        if let Some(existing) = self.find_repo_by_local_path(&local_path) {
             return existing.clone();
         }
 
@@ -202,11 +288,14 @@ impl DaemonConfig {
 
     /// Register a hosted remote Git URL backed by a bare mirror (no source checkout).
     pub fn register_remote(&mut self, remote_url: &str, mirror_path: PathBuf) -> RepoEntry {
-        if let Some(existing) = self
-            .repos
-            .iter()
-            .find(|r| r.local_path == mirror_path || r.ledger_remote.as_deref() == Some(remote_url))
-        {
+        let mirror_path = mirror_path.canonicalize().unwrap_or(mirror_path);
+        if let Some(existing) = self.repos.iter().find(|r| {
+            r.local_path == mirror_path
+                || r.local_path
+                    .canonicalize()
+                    .is_ok_and(|canon| canon == mirror_path)
+                || r.ledger_remote.as_deref() == Some(remote_url)
+        }) {
             return existing.clone();
         }
 

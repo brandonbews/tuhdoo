@@ -1,6 +1,7 @@
 //! Canonical JSON and JSONL codecs and Git tree path helpers for `refs/tuhdoo/data`.
 
 use crate::model::{EntityId, Epic, Meta, Note, Task};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 pub const META_PATH: &str = "meta.json";
@@ -60,9 +61,19 @@ pub fn decode_task(bytes: &[u8]) -> Result<Task, CodecError> {
 
 /// Encode notes for a single entity as sorted, deduplicated JSONL.
 pub fn encode_notes_jsonl(notes: &[Note]) -> Result<Vec<u8>, CodecError> {
-    let mut sorted: Vec<&Note> = notes.iter().collect();
+    let mut by_id: BTreeMap<EntityId, &Note> = BTreeMap::new();
+    for note in notes {
+        by_id
+            .entry(note.id)
+            .and_modify(|existing| {
+                if note > *existing {
+                    *existing = note;
+                }
+            })
+            .or_insert(note);
+    }
+    let mut sorted: Vec<&Note> = by_id.into_values().collect();
     sorted.sort_by_key(|a| (a.created_at, a.id));
-    sorted.dedup_by(|a, b| a.id == b.id);
 
     let mut out = Vec::new();
     for note in sorted {
@@ -75,15 +86,23 @@ pub fn encode_notes_jsonl(notes: &[Note]) -> Result<Vec<u8>, CodecError> {
 /// Decode notes from a JSONL blob, skipping blank lines, sorted and deduplicated by `id`.
 pub fn decode_notes_jsonl(bytes: &[u8]) -> Result<Vec<Note>, CodecError> {
     let text = std::str::from_utf8(bytes)?;
-    let mut notes = Vec::new();
+    let mut by_id: BTreeMap<EntityId, Note> = BTreeMap::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        notes.push(serde_json::from_str::<Note>(trimmed)?);
+        let note = serde_json::from_str::<Note>(trimmed)?;
+        by_id
+            .entry(note.id)
+            .and_modify(|existing| {
+                if note > *existing {
+                    *existing = note.clone();
+                }
+            })
+            .or_insert(note);
     }
+    let mut notes: Vec<Note> = by_id.into_values().collect();
     notes.sort_by_key(|a| (a.created_at, a.id));
-    notes.dedup_by(|a, b| a.id == b.id);
     Ok(notes)
 }
