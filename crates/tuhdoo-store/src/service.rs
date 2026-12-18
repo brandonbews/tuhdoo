@@ -2,7 +2,7 @@
 //! disposable SQLite cache, atomic CAS updates, and SSE event broadcasting.
 
 use crate::cache::{
-    CacheDb, EpicDetail, EpicView, SyncStatusView, TaskDetail, TaskFilter, TaskView,
+    CacheDb, EpicDetail, EpicView, LabelView, SyncStatusView, TaskDetail, TaskFilter, TaskView,
 };
 use crate::config::{DaemonConfig, RepoEntry, StorePaths, is_remote_url};
 use crate::error::StoreError;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tuhdoo_core::{
     ActiveAgent, EntityId, Epic, EpicStatus, HlcClock, Note, Priority, RepoState, Task, TaskStatus,
-    merge_states, system_now_ms,
+    is_valid_hex_color, merge_states, normalize_label, normalize_labels, system_now_ms,
 };
 use tuhdoo_git::{
     BackgroundSyncer, GitRepo, SyncOutcome, SyncOutcomeKind, V0ImportReport, ensure_ledger_mirror,
@@ -55,6 +55,7 @@ pub struct RepoView {
     pub local_path: String,
     pub prefix: String,
     pub ledger_remote: Option<String>,
+    pub labels: Vec<LabelView>,
     pub sync: SyncStatusView,
 }
 
@@ -69,6 +70,8 @@ pub struct CreateTaskInput {
     pub blocked_reason: Option<String>,
     #[serde(default)]
     pub blocked_by: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Optional field patch (`None` = unchanged, `Some(None)` = clear, `Some(Some(v))` = set).
@@ -81,6 +84,7 @@ pub struct UpdateTaskInput {
     pub epic_id: Option<Option<String>>,
     pub blocked_reason: Option<Option<String>>,
     pub blocked_by: Option<Vec<String>>,
+    pub labels: Option<Vec<String>>,
     pub active_agent: Option<Option<ActiveAgent>>,
     /// Atomic CAS precondition: fail with `StoreError::Conflict` if current status differs.
     pub expected_status: Option<TaskStatus>,
@@ -397,12 +401,14 @@ impl Store {
         let mut out = Vec::with_capacity(g.config.repos.len());
         for r in &g.config.repos {
             let sync = g.cache.get_sync_status(&r.id)?;
+            let labels = g.cache.query_labels(Some(&r.id))?;
             out.push(RepoView {
                 id: r.id.clone(),
                 name: r.name.clone(),
                 local_path: r.local_path.display().to_string(),
                 prefix: r.prefix.clone(),
                 ledger_remote: r.ledger_remote.clone(),
+                labels,
                 sync,
             });
         }
@@ -418,14 +424,145 @@ impl Store {
             .find(|r| r.id == repo_id)
             .ok_or_else(|| StoreError::RepoNotFound(repo_id.to_string()))?;
         let sync = g.cache.get_sync_status(&r.id)?;
+        let labels = g.cache.query_labels(Some(&r.id))?;
         Ok(RepoView {
             id: r.id.clone(),
             name: r.name.clone(),
             local_path: r.local_path.display().to_string(),
             prefix: r.prefix.clone(),
             ledger_remote: r.ledger_remote.clone(),
+            labels,
             sync,
         })
+    }
+
+    pub fn list_labels(&self, repo_id: Option<&str>) -> Result<Vec<LabelView>, StoreError> {
+        let g = self.inner.lock().unwrap();
+        g.cache.query_labels(repo_id)
+    }
+
+    pub fn upsert_label(
+        &self,
+        repo_arg: &str,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<LabelView, StoreError> {
+        if let Some(raw_color) = color.map(str::trim).filter(|s| !s.is_empty())
+            && !is_valid_hex_color(raw_color)
+        {
+            return Err(StoreError::InvalidInput(format!(
+                "invalid hex color: {raw_color} (expected #RGB or #RRGGBB)"
+            )));
+        }
+        let repo_id = self.resolve_repo_id(repo_arg)?;
+        self.ensure_loaded(&repo_id)?;
+
+        let (norm, git_repo) = {
+            let mut g = self.inner.lock().unwrap();
+            let now = system_now_ms();
+            let ts = g.clock.tick(now);
+
+            let loaded = g
+                .loaded
+                .get_mut(&repo_id)
+                .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
+
+            let norm = loaded
+                .state
+                .meta
+                .ensure_label(name, color, &ts)
+                .ok_or_else(|| StoreError::InvalidInput("label name cannot be empty".into()))?;
+
+            let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
+            let new_oid = loaded.git_repo.write_state(
+                &loaded.state,
+                &parents,
+                &format!("tuhdoo: upsert label {norm}"),
+            )?;
+            loaded.head_oid = Some(new_oid.clone());
+
+            let git_repo = loaded.git_repo.clone();
+            let state_clone = loaded.state.clone();
+            g.cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
+            (norm, git_repo)
+        };
+
+        if let Some(syncer) = &self.syncer {
+            syncer.mark_dirty(repo_id.clone(), git_repo);
+        }
+        let _ = self.events.send(StoreEvent::RepoUpdated {
+            repo_id: repo_id.clone(),
+        });
+
+        self.list_labels(Some(&repo_id))?
+            .into_iter()
+            .find(|l| l.name == norm)
+            .ok_or_else(|| StoreError::InvalidInput(format!("label not found: {norm}")))
+    }
+
+    pub fn delete_label(&self, repo_arg: &str, name: &str) -> Result<(), StoreError> {
+        let repo_id = self.resolve_repo_id(repo_arg)?;
+        self.ensure_loaded(&repo_id)?;
+        let norm = normalize_label(name)
+            .ok_or_else(|| StoreError::InvalidInput("label name cannot be empty".into()))?;
+
+        let git_repo = {
+            let mut g = self.inner.lock().unwrap();
+            let now = system_now_ms();
+            let ts = g.clock.tick(now);
+
+            let loaded = g
+                .loaded
+                .get_mut(&repo_id)
+                .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
+
+            let removed_meta = match loaded.state.meta.labels.get_mut(&norm) {
+                Some(def) if !def.is_deleted() => {
+                    def.deleted_at.set(Some(now), ts.clone());
+                    true
+                }
+                _ => false,
+            };
+            let mut removed_any_task = false;
+            for task in loaded.state.tasks.values_mut() {
+                if task.labels.value.iter().any(|l| l == &norm) {
+                    let next: Vec<String> = task
+                        .labels
+                        .value
+                        .iter()
+                        .filter(|l| *l != &norm)
+                        .cloned()
+                        .collect();
+                    task.labels.set(next, ts.clone());
+                    removed_any_task = true;
+                }
+            }
+
+            if !removed_meta && !removed_any_task {
+                return Ok(());
+            }
+
+            let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
+            let new_oid = loaded.git_repo.write_state(
+                &loaded.state,
+                &parents,
+                &format!("tuhdoo: delete label {norm}"),
+            )?;
+            loaded.head_oid = Some(new_oid.clone());
+
+            let git_repo = loaded.git_repo.clone();
+            let state_clone = loaded.state.clone();
+            g.cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &state_clone)?;
+            git_repo
+        };
+
+        if let Some(syncer) = &self.syncer {
+            syncer.mark_dirty(repo_id.clone(), git_repo);
+        }
+        let _ = self.events.send(StoreEvent::RepoUpdated { repo_id });
+        Ok(())
     }
 
     /// Map (or unmap when `ledger_remote` is `None`) a repo to a separate private ledger remote.
@@ -507,10 +644,15 @@ impl Store {
 
         // Observe highest HLC from loaded state so local clock stays ahead.
         let now = system_now_ms();
+        for def in state.meta.labels.values() {
+            g.clock.observe(&def.color.ts, now);
+            g.clock.observe(&def.deleted_at.ts, now);
+        }
         for task in state.tasks.values() {
             g.clock.observe(&task.title.ts, now);
             g.clock.observe(&task.status.ts, now);
             g.clock.observe(&task.description.ts, now);
+            g.clock.observe(&task.labels.ts, now);
         }
 
         g.cache.rebuild_repo(repo_id, head_oid.as_deref(), &state)?;
@@ -715,6 +857,11 @@ impl Store {
             blocked_by_ids.sort();
             blocked_by_ids.dedup();
 
+            let normalized_labels = normalize_labels(&input.labels);
+            if !normalized_labels.is_empty() {
+                loaded.state.meta.ensure_labels(&normalized_labels, &ts);
+            }
+
             let (seq, display_id) = loaded.state.meta.allocate_seq();
             let task_id = EntityId::new_at(now);
             let status = input.status.unwrap_or(TaskStatus::Inbox);
@@ -733,6 +880,9 @@ impl Store {
             }
             if !blocked_by_ids.is_empty() {
                 task.blocked_by.value = blocked_by_ids;
+            }
+            if !normalized_labels.is_empty() {
+                task.labels.value = normalized_labels;
             }
 
             loaded.state.tasks.insert(task_id, task);
@@ -836,6 +986,8 @@ impl Store {
                 }
             };
 
+            let parsed_labels: Option<Vec<String>> = patch.labels.as_ref().map(normalize_labels);
+
             let task = loaded
                 .state
                 .tasks
@@ -900,11 +1052,17 @@ impl Store {
             if let Some(blocked_by) = parsed_blocked_by {
                 task.blocked_by.set(blocked_by, ts.clone());
             }
+            if let Some(ref labels) = parsed_labels {
+                task.labels.set(labels.clone(), ts.clone());
+            }
             if let Some(agent) = patch.active_agent {
                 task.active_agent.set(agent, ts.clone());
             }
 
             let display_id = task.display_id.value.clone();
+            if let Some(ref labels) = parsed_labels {
+                loaded.state.meta.ensure_labels(labels, &ts);
+            }
             let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
             let new_oid = loaded.git_repo.write_state(
                 &loaded.state,

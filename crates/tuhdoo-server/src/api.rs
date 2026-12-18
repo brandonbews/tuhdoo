@@ -12,8 +12,8 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tuhdoo_core::{ActiveAgent, DATA_REF, EpicStatus, Note, Priority, SCHEMA_VERSION, TaskStatus};
 use tuhdoo_store::{
-    CreateTaskInput, EpicDetail, EpicView, RepoView, Store, StoreError, TaskDetail, TaskFilter,
-    TaskView, UpdateTaskInput, UpsertEpicInput,
+    CreateTaskInput, EpicDetail, EpicView, LabelView, RepoView, Store, StoreError, TaskDetail,
+    TaskFilter, TaskView, UpdateTaskInput, UpsertEpicInput,
 };
 
 /// Deserialize an explicitly present JSON field (including `null`) as `Some(...)`,
@@ -84,6 +84,53 @@ pub async fn sync_repo(
 #[derive(Deserialize)]
 pub struct RepoQuery {
     pub repo: Option<String>,
+}
+
+pub async fn list_labels(
+    State(store): State<Store>,
+    Query(q): Query<RepoQuery>,
+) -> Result<Json<Vec<LabelView>>, ApiError> {
+    let repo_id = match q
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        Some(r) => Some(store.resolve_repo_id(r)?),
+        None => None,
+    };
+    Ok(Json(store.list_labels(repo_id.as_deref())?))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertLabelBody {
+    pub repo: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+pub async fn upsert_label(
+    State(store): State<Store>,
+    Json(body): Json<UpsertLabelBody>,
+) -> Result<Json<LabelView>, ApiError> {
+    let view = store.upsert_label(&body.repo, &body.name, body.color.as_deref())?;
+    Ok(Json(view))
+}
+
+pub async fn delete_label(
+    State(store): State<Store>,
+    Path(name): Path<String>,
+    Query(q): Query<RepoQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let repo = q
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| StoreError::InvalidInput("`repo` query parameter is required".into()))?;
+    store.delete_label(repo, &name)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn list_epics(
@@ -190,6 +237,10 @@ pub struct TasksQuery {
     pub status: Option<String>,
     pub epic_id: Option<String>,
     pub priority: Option<u8>,
+    /// Comma-separated labels that matching tasks must carry
+    pub label: Option<String>,
+    /// Comma-separated labels that matching tasks must NOT carry
+    pub exclude_label: Option<String>,
     pub q: Option<String>,
     #[serde(default)]
     pub active_only: bool,
@@ -228,11 +279,16 @@ pub async fn list_tasks(
         None => None,
     };
 
+    let labels = parse_csv_list(q.label.as_deref());
+    let exclude_labels = parse_csv_list(q.exclude_label.as_deref());
+
     let filter = TaskFilter {
         repo_id,
         statuses,
         epic_id: q.epic_id.filter(|s| !s.trim().is_empty()),
         priority,
+        labels,
+        exclude_labels,
         query: q.q,
         active_only: q.active_only,
         include_deleted: false,
@@ -256,6 +312,8 @@ pub struct CreateTaskBody {
     pub blocked_reason: Option<String>,
     #[serde(default)]
     pub blocked_by: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 pub async fn create_task(
@@ -272,6 +330,7 @@ pub async fn create_task(
             epic_id: body.epic_id,
             blocked_reason: body.blocked_reason,
             blocked_by: body.blocked_by,
+            labels: body.labels,
         },
     )?;
     Ok(Json(detail))
@@ -310,6 +369,8 @@ pub struct PatchTaskBody {
     pub blocked_reason: Option<Option<String>>,
     #[serde(default)]
     pub blocked_by: Option<Vec<String>>,
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub active_agent: Option<Option<ActiveAgent>>,
     #[serde(default)]
@@ -334,6 +395,7 @@ pub async fn patch_task(
             epic_id: body.epic_id,
             blocked_reason: body.blocked_reason,
             blocked_by: body.blocked_by,
+            labels: body.labels,
             active_agent: body.active_agent,
             expected_status: body.expected_status,
             expected_active_agent: body.expected_active_agent,
@@ -380,6 +442,20 @@ pub async fn events_sse(
             .interval(Duration::from_secs(15))
             .text("ping"),
     )
+}
+
+pub(crate) fn parse_csv_list(raw: Option<&str>) -> Option<Vec<String>> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if items.is_empty() { None } else { Some(items) }
 }
 
 pub(crate) fn parse_task_status_strict(raw: &str) -> Result<TaskStatus, StoreError> {

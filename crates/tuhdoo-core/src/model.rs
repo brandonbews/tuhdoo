@@ -56,12 +56,92 @@ impl FromStr for EntityId {
     }
 }
 
+/// Palette used for deterministic default colors on newly registered labels.
+pub const LABEL_COLORS: &[&str] = &[
+    "#a855f7", "#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#06b6d4", "#ef4444", "#8b5cf6",
+];
+
+/// Normalize a single label into a lowercase URL-safe slug (max 48 chars).
+/// Returns `None` if no valid characters remain.
+pub fn normalize_label(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || matches!(lower, '_' | ':' | '/' | '.') {
+            out.push(lower);
+            prev_dash = false;
+        } else if (lower.is_whitespace() || lower == '-') && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Normalize, deduplicate, and sort a collection of raw label strings.
+pub fn normalize_labels<I, S>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut labels: Vec<String> = raw
+        .into_iter()
+        .filter_map(|s| normalize_label(s.as_ref()))
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+/// Pick a deterministic default hex color for a label name.
+pub fn default_label_color(name: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in name.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    LABEL_COLORS[(hash as usize) % LABEL_COLORS.len()].to_string()
+}
+
+/// Validate a CSS hex color (`#RGB` or `#RRGGBB`).
+pub fn is_valid_hex_color(raw: &str) -> bool {
+    let Some(hex) = raw.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 3 || hex.len() == 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Repository-level label definition stored in `meta.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelDef {
+    pub color: Lww<String>,
+    #[serde(default)]
+    pub deleted_at: Lww<Option<u64>>,
+}
+
+impl LabelDef {
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.value.is_some()
+    }
+}
+
 /// Repository metadata stored in `meta.json` on `refs/tuhdoo/data`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub schema_version: u32,
     pub prefix: String,
     pub next_seq: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, LabelDef>,
 }
 
 impl Meta {
@@ -70,6 +150,7 @@ impl Meta {
             schema_version: SCHEMA_VERSION,
             prefix: normalize_prefix(&prefix.into()),
             next_seq: 1,
+            labels: BTreeMap::new(),
         }
     }
 
@@ -79,6 +160,43 @@ impl Meta {
         self.next_seq = seq + 1;
         let display_id = format_display_id(&self.prefix, seq);
         (seq, display_id)
+    }
+
+    /// Ensure `name` is registered in `self.labels`, updating its color if explicitly provided
+    /// and clearing any deletion tombstone.
+    pub fn ensure_label(&mut self, name: &str, color: Option<&str>, ts: &Hlc) -> Option<String> {
+        let norm = normalize_label(name)?;
+        let valid_color = color.map(str::trim).filter(|s| is_valid_hex_color(s));
+        match self.labels.get_mut(&norm) {
+            Some(def) => {
+                if let Some(c) = valid_color {
+                    def.color.set(c.to_string(), ts.clone());
+                }
+                if def.is_deleted() {
+                    def.deleted_at.set(None, ts.clone());
+                }
+            }
+            None => {
+                let chosen = valid_color
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| default_label_color(&norm));
+                self.labels.insert(
+                    norm.clone(),
+                    LabelDef {
+                        color: Lww::new(chosen, ts.clone()),
+                        deleted_at: Lww::new(None, ts.clone()),
+                    },
+                );
+            }
+        }
+        Some(norm)
+    }
+
+    /// Ensure every label in `names` is registered in `self.labels`.
+    pub fn ensure_labels(&mut self, names: &[String], ts: &Hlc) {
+        for name in names {
+            self.ensure_label(name, None, ts);
+        }
     }
 }
 
@@ -255,6 +373,8 @@ pub struct Task {
     pub epic_id: Lww<Option<EntityId>>,
     pub blocked_reason: Lww<Option<String>>,
     pub blocked_by: Lww<Vec<EntityId>>,
+    #[serde(default)]
+    pub labels: Lww<Vec<String>>,
     pub active_agent: Lww<Option<ActiveAgent>>,
     pub closed_at: Lww<Option<u64>>,
     pub deleted_at: Lww<Option<u64>>,
@@ -287,6 +407,7 @@ impl Task {
             epic_id: Lww::new(None, ts.clone()),
             blocked_reason: Lww::new(None, ts.clone()),
             blocked_by: Lww::new(Vec::new(), ts.clone()),
+            labels: Lww::new(Vec::new(), ts.clone()),
             active_agent: Lww::new(None, ts.clone()),
             closed_at: Lww::new(closed, ts.clone()),
             deleted_at: Lww::new(None, ts),
@@ -305,6 +426,7 @@ impl Task {
             self.epic_id.ts.wall_ms,
             self.blocked_reason.ts.wall_ms,
             self.blocked_by.ts.wall_ms,
+            self.labels.ts.wall_ms,
             self.active_agent.ts.wall_ms,
             self.closed_at.ts.wall_ms,
             self.deleted_at.ts.wall_ms,
@@ -378,14 +500,19 @@ impl RepoState {
         }
     }
 
-    /// Find a task by either its ULID or its display ID (case-insensitive).
+    /// Find a task by either its ULID (with or without legacy `tuh-`/`t-` prefix)
+    /// or its display ID (case-insensitive).
     pub fn find_task(&self, id_or_key: &str) -> Option<&Task> {
-        if let Ok(ulid) = EntityId::from_str(id_or_key)
+        let needle = id_or_key.trim();
+        let ulid_candidate = needle
+            .strip_prefix("tuh-")
+            .or_else(|| needle.strip_prefix("t-"))
+            .unwrap_or(needle);
+        if let Ok(ulid) = EntityId::from_str(ulid_candidate)
             && let Some(t) = self.tasks.get(&ulid)
         {
             return Some(t);
         }
-        let needle = id_or_key.trim();
         self.tasks
             .values()
             .find(|t| t.display_id.value.eq_ignore_ascii_case(needle))

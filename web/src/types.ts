@@ -23,12 +23,20 @@ export interface SyncStatusView {
   last_error: string | null;
 }
 
+export interface LabelView {
+  repo_id: string;
+  name: string;
+  color: string;
+  task_count: number;
+}
+
 export interface RepoView {
   id: string;
   name: string;
   local_path: string;
   prefix: string;
   ledger_remote: string | null;
+  labels: LabelView[];
   sync: SyncStatusView;
 }
 
@@ -61,6 +69,7 @@ export interface TaskView {
   epic_color: string | null;
   blocked_reason: string | null;
   blocked_by: string[];
+  labels: string[];
   active_agent: ActiveAgent | null;
   created_at: number;
   updated_at: number;
@@ -121,6 +130,43 @@ export const EPIC_COLORS = [
   "#ec4899",
   "#06b6d4",
 ];
+
+export const LABEL_COLORS = [
+  "#a855f7",
+  "#10b981",
+  "#3b82f6",
+  "#f59e0b",
+  "#ec4899",
+  "#06b6d4",
+  "#ef4444",
+  "#8b5cf6",
+];
+
+export function normalizeLabel(raw: string): string {
+  let out = "";
+  let prevDash = false;
+  for (const ch of raw.trim()) {
+    const lower = ch.toLowerCase();
+    if (/^[a-z0-9_:/\.]$/.test(lower)) {
+      out += lower;
+      prevDash = false;
+    } else if ((/\s/.test(lower) || lower === "-") && out.length > 0 && !prevDash) {
+      out += "-";
+      prevDash = true;
+    }
+    if (out.length >= 48) break;
+  }
+  return out.replace(/^-+|-+$/g, "");
+}
+
+export function defaultLabelColor(name: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) {
+    hash ^= name.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return LABEL_COLORS[hash % LABEL_COLORS.length];
+}
 
 export function formatRelativeTime(ms: number | null): string {
   if (!ms) return "never";

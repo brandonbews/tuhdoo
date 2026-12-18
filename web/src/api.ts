@@ -2,6 +2,7 @@ import type {
   ActiveAgent,
   EpicStatus,
   EpicView,
+  LabelView,
   Note,
   Priority,
   RepoView,
@@ -56,6 +57,25 @@ export const api = {
     });
   },
 
+  listLabels(repo?: string): Promise<LabelView[]> {
+    const qs = repo && repo !== "all" ? `?repo=${encodeURIComponent(repo)}` : "";
+    return request(`/api/v1/labels${qs}`);
+  },
+
+  upsertLabel(body: { repo: string; name: string; color?: string }): Promise<LabelView> {
+    return request("/api/v1/labels", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+
+  deleteLabel(repo: string, name: string): Promise<{ ok: boolean }> {
+    return request(
+      `/api/v1/labels/${encodeURIComponent(name)}?repo=${encodeURIComponent(repo)}`,
+      { method: "DELETE" },
+    );
+  },
+
   listEpics(repo?: string): Promise<EpicView[]> {
     const qs = repo && repo !== "all" ? `?repo=${encodeURIComponent(repo)}` : "";
     return request(`/api/v1/epics${qs}`);
@@ -95,11 +115,15 @@ export const api = {
   listTasks(params?: {
     repo?: string;
     q?: string;
+    label?: string;
+    exclude_label?: string;
     active_only?: boolean;
   }): Promise<TaskView[]> {
     const sp = new URLSearchParams();
     if (params?.repo && params.repo !== "all") sp.set("repo", params.repo);
     if (params?.q?.trim()) sp.set("q", params.q.trim());
+    if (params?.label?.trim()) sp.set("label", params.label.trim());
+    if (params?.exclude_label?.trim()) sp.set("exclude_label", params.exclude_label.trim());
     if (params?.active_only) sp.set("active_only", "true");
     const qs = sp.toString() ? `?${sp.toString()}` : "";
     return request(`/api/v1/tasks${qs}`);
@@ -118,6 +142,7 @@ export const api = {
     priority?: Priority | null;
     epic_id?: string | null;
     blocked_reason?: string | null;
+    labels?: string[];
   }): Promise<TaskDetail> {
     return request("/api/v1/tasks", {
       method: "POST",
@@ -135,6 +160,7 @@ export const api = {
       priority?: Priority | null;
       epic_id?: string | null;
       blocked_reason?: string | null;
+      labels?: string[];
       active_agent?: ActiveAgent | null;
     },
   ): Promise<TaskDetail> {

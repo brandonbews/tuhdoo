@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { EpicView, Priority, RepoView, TaskStatus } from "../types";
+import type { EpicView, LabelView, Priority, RepoView, TaskStatus } from "../types";
+import { LabelPicker } from "./LabelPicker";
 
 interface QuickCaptureModalProps {
   open: boolean;
@@ -8,6 +9,7 @@ interface QuickCaptureModalProps {
   defaultStatus: TaskStatus;
   defaultEpicId?: string;
   epics: EpicView[];
+  labels: LabelView[];
   onClose: () => void;
   onCreate: (input: {
     repo: string;
@@ -16,6 +18,7 @@ interface QuickCaptureModalProps {
     status: TaskStatus;
     priority: Priority | null;
     epic_id: string | null;
+    labels: string[];
   }) => Promise<void>;
 }
 
@@ -26,6 +29,7 @@ export function QuickCaptureModal({
   defaultStatus,
   defaultEpicId,
   epics,
+  labels,
   onClose,
   onCreate,
 }: QuickCaptureModalProps) {
@@ -35,6 +39,7 @@ export function QuickCaptureModal({
   const [status, setStatus] = useState<TaskStatus>(defaultStatus);
   const [priority, setPriority] = useState<string>("1");
   const [epicId, setEpicId] = useState<string>(defaultEpicId ?? "");
+  const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -45,6 +50,7 @@ export function QuickCaptureModal({
     setRepo(fallbackRepo);
     setStatus(defaultStatus);
     setEpicId(defaultEpicId ?? "");
+    setSelectedLabels([]);
     setTitle("");
     setDescription("");
     setTimeout(() => inputRef.current?.focus(), 10);
@@ -53,6 +59,7 @@ export function QuickCaptureModal({
   if (!open) return null;
 
   const repoEpics = epics.filter((e) => e.repo_id === repo);
+  const repoLabels = labels.filter((l) => l.repo_id === repo);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,6 +73,7 @@ export function QuickCaptureModal({
         status,
         priority: priority === "" ? null : (Number(priority) as Priority),
         epic_id: epicId || null,
+        labels: selectedLabels,
       });
       onClose();
     } finally {
@@ -103,11 +111,23 @@ export function QuickCaptureModal({
             }
           }}
         />
+        <LabelPicker
+          selected={selectedLabels}
+          available={repoLabels}
+          onChange={setSelectedLabels}
+        />
         <div className="modal-foot">
           <div className="props-row">
             {repos.length > 1 && (
               <label className="prop-pill">
-                <select value={repo} onChange={(e) => setRepo(e.target.value)}>
+                <select
+                  value={repo}
+                  onChange={(e) => {
+                    setRepo(e.target.value);
+                    setEpicId("");
+                    setSelectedLabels([]);
+                  }}
+                >
                   {repos.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.id}

@@ -5,9 +5,9 @@ use tuhdoo_core::codec::{
     encode_notes_jsonl, encode_task,
 };
 use tuhdoo_core::{
-    ActiveAgent, EntityId, Epic, EpicStatus, Hlc, HlcClock, Lww, Meta, Note, Priority, RepoState,
-    Task, TaskStatus, derive_prefix_from_repo_name, format_display_id, merge_epic, merge_notes,
-    merge_states, merge_task,
+    ActiveAgent, EntityId, Epic, EpicStatus, Hlc, HlcClock, LabelDef, Lww, Meta, Note, Priority,
+    RepoState, Task, TaskStatus, derive_prefix_from_repo_name, format_display_id, merge_epic,
+    merge_notes, merge_states, merge_task,
 };
 
 #[test]
@@ -101,9 +101,38 @@ fn find_task_supports_ulid_and_case_insensitive_display_id() {
     state.tasks.insert(id, task);
 
     assert!(state.find_task(&id.to_string()).is_some());
+    assert!(state.find_task(&format!("tuh-{id}")).is_some());
+    assert!(state.find_task(&format!("t-{id}")).is_some());
     assert!(state.find_task("TUH-1").is_some());
     assert!(state.find_task("tuh-1").is_some());
     assert!(state.find_task("TUH-99").is_none());
+}
+
+#[test]
+fn backward_compatible_deserialization_without_labels() {
+    let legacy_meta = r#"{"schema_version":1,"prefix":"TUH","next_seq":4}"#;
+    let meta: Meta = serde_json::from_str(legacy_meta).unwrap();
+    assert!(meta.labels.is_empty());
+
+    let legacy_task = r#"{
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "created_at": 1000,
+        "seq": { "value": 1, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "display_id": { "value": "TUH-1", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "title": { "value": "Legacy", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "description": { "value": "", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "status": { "value": "ready", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "priority": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "epic_id": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "blocked_reason": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "blocked_by": { "value": [], "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "active_agent": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "closed_at": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "deleted_at": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } }
+    }"#;
+    let task: Task = serde_json::from_str(legacy_task).unwrap();
+    assert!(task.labels.value.is_empty());
+    assert_eq!(task.labels.ts, Hlc::zero());
 }
 
 #[test]
@@ -371,6 +400,15 @@ fn arb_task(id: EntityId, seq_val: u64) -> BoxedStrategy<Task> {
         arb_lww(prop_oneof![Just(None), arb_entity_id().prop_map(Some)]),
         arb_lww(prop_oneof![Just(None), arb_text().prop_map(Some)]),
         arb_lww(prop::collection::vec(arb_entity_id(), 0..3)),
+        arb_lww(prop::collection::vec(
+            prop_oneof![
+                Just("human".to_string()),
+                Just("ops".to_string()),
+                Just("bug".to_string()),
+                Just("feature".to_string()),
+            ],
+            0..3,
+        )),
         arb_lww(arb_active_agent()),
         arb_lww(prop_oneof![Just(None), Just(Some(8_000u64))]),
         arb_lww(prop_oneof![Just(None), Just(Some(9_000u64))]),
@@ -381,10 +419,20 @@ fn arb_task(id: EntityId, seq_val: u64) -> BoxedStrategy<Task> {
         .prop_map(
             move |(
                 (created_at, seq_ts, title, description, status, priority),
-                (epic_id, blocked_reason, mut blocked_by, active_agent, closed_at, deleted_at),
+                (
+                    epic_id,
+                    blocked_reason,
+                    mut blocked_by,
+                    mut labels,
+                    active_agent,
+                    closed_at,
+                    deleted_at,
+                ),
             )| {
                 blocked_by.value.sort();
                 blocked_by.value.dedup();
+                labels.value.sort();
+                labels.value.dedup();
                 Task {
                     id,
                     created_at,
@@ -397,6 +445,7 @@ fn arb_task(id: EntityId, seq_val: u64) -> BoxedStrategy<Task> {
                     epic_id,
                     blocked_reason,
                     blocked_by,
+                    labels,
                     active_agent,
                     closed_at,
                     deleted_at,
@@ -427,11 +476,40 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
     );
     let epic_entries = prop::collection::vec(arb_entity_id().prop_flat_map(arb_epic), 0..3);
     let note_entries = prop::collection::vec(arb_entity_id().prop_flat_map(arb_note), 0..4);
+    let label_entries = prop::collection::vec(
+        (
+            prop_oneof![
+                Just("human".to_string()),
+                Just("ops".to_string()),
+                Just("bug".to_string()),
+                Just("feature".to_string()),
+            ],
+            arb_lww(prop_oneof![
+                Just("#a855f7".to_string()),
+                Just("#10b981".to_string()),
+                Just("#f59e0b".to_string()),
+            ]),
+            arb_lww(prop_oneof![Just(None), Just(Some(5_000u64))]),
+        ),
+        0..4,
+    );
 
-    (1u64..=10u64, epic_entries, task_entries, note_entries)
-        .prop_map(|(next_seq, epic_vec, task_vec, note_vec)| {
+    (
+        1u64..=10u64,
+        epic_entries,
+        task_entries,
+        note_entries,
+        label_entries,
+    )
+        .prop_map(|(next_seq, epic_vec, task_vec, note_vec, label_vec)| {
             let mut state = RepoState::new("TUH");
             state.meta.next_seq = next_seq;
+            for (name, color, deleted_at) in label_vec {
+                state
+                    .meta
+                    .labels
+                    .insert(name, LabelDef { color, deleted_at });
+            }
             for e in epic_vec {
                 state.epics.insert(e.id, e);
             }

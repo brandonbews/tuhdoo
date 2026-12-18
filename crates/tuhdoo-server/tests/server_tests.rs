@@ -526,3 +526,259 @@ async fn runtime_auth_token_override_and_remote_attach_in_hosted_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(repo["ledger_remote"], remote_url);
 }
+
+#[tokio::test]
+async fn rest_and_mcp_labels_crud_and_filtering() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("label-api-repo");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    // Attach repo via REST
+    let (status, repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": repo_dir.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let repo_id = repo["id"].as_str().unwrap().to_string();
+
+    // Upsert a label with custom color via REST
+    let (status, lbl) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/labels",
+        Some(json!({ "repo": repo_id, "name": "human", "color": "#f59e0b" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lbl["name"], "human");
+    assert_eq!(lbl["color"], "#f59e0b");
+
+    // Create two tasks over MCP: one tagged `human`, one tagged `ops`
+    let (_, r1) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "repo": repo_id,
+                    "title": "Human decision",
+                    "status": "ready",
+                    "labels": ["human", "pricing"]
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(r1["result"]["isError"], false);
+
+    let (_, r2) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": {
+                    "repo": repo_id,
+                    "title": "Agent task",
+                    "status": "ready",
+                    "labels": ["ops"]
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(r2["result"]["isError"], false);
+
+    // MCP list_tasks with exclude_label: "human" returns only Agent task
+    let (_, filtered) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "list_tasks",
+                "arguments": {
+                    "repo": repo_id,
+                    "status": "ready",
+                    "exclude_label": "human"
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(filtered["result"]["isError"], false);
+    let payload: Value =
+        serde_json::from_str(filtered["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let tasks = payload["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "Agent task");
+
+    // REST GET /api/v1/tasks?label=human returns only Human decision
+    let (status, rest_tasks) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}&label=human"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rest_tasks.as_array().unwrap().len(), 1);
+    assert_eq!(rest_tasks[0]["title"], "Human decision");
+
+    // REST GET /api/v1/labels lists all 3 labels with counts
+    let (status, labels) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/labels?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(labels.as_array().unwrap().len(), 3);
+
+    // REST DELETE /api/v1/labels/pricing removes label
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/labels/pricing?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, labels_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/labels?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(labels_after.as_array().unwrap().len(), 2);
+
+    // MCP manage_repo list includes repo's label catalog
+    let (_, repos_list) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "manage_repo", "arguments": { "action": "list" } }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(repos_list["result"]["isError"], false);
+    let repos_payload: Value =
+        serde_json::from_str(repos_list["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        repos_payload["repos"][0]["labels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // MCP update_task with labels: null preserves existing labels
+    let (_, null_upd) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": {
+                    "repo": repo_id,
+                    "id": tasks[0]["display_id"].as_str().unwrap(),
+                    "labels": null
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(null_upd["result"]["isError"], false);
+    let null_payload: Value =
+        serde_json::from_str(null_upd["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(null_payload["labels"], json!(["ops"]));
+
+    // MCP update_task with invalid labels type returns isError: true
+    let (_, bad_upd) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": {
+                    "repo": repo_id,
+                    "id": tasks[0]["display_id"].as_str().unwrap(),
+                    "labels": 123
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(bad_upd["result"]["isError"], true);
+
+    // MCP update_task with labels: [] clears labels
+    let (_, clear_upd) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": {
+                    "repo": repo_id,
+                    "id": tasks[0]["display_id"].as_str().unwrap(),
+                    "labels": []
+                }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(clear_upd["result"]["isError"], false);
+    let clear_payload: Value =
+        serde_json::from_str(clear_upd["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(clear_payload["labels"], json!([]));
+}

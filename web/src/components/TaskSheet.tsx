@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { PriorityGlyph, StatusGlyph } from "../icons";
-import type { EpicView, Priority, TaskDetail, TaskStatus } from "../types";
+import type { EpicView, LabelView, Priority, TaskDetail, TaskStatus } from "../types";
 import { PRIORITY_LABELS, STATUS_LABELS, formatRelativeTime } from "../types";
+import { LabelPicker } from "./LabelPicker";
 
 interface TaskSheetProps {
   task: TaskDetail | null;
   epics: EpicView[];
+  labels: LabelView[];
   onClose: () => void;
   onPatch: (patch: {
     title?: string;
@@ -14,6 +16,7 @@ interface TaskSheetProps {
     priority?: Priority | null;
     epic_id?: string | null;
     blocked_reason?: string | null;
+    labels?: string[];
     active_agent?: null;
   }) => Promise<void>;
   onAddNote: (body: string) => Promise<void>;
@@ -29,7 +32,7 @@ const ALL_STATUSES: TaskStatus[] = [
   "cancelled",
 ];
 
-export function TaskSheet({ task, epics, onClose, onPatch, onAddNote }: TaskSheetProps) {
+export function TaskSheet({ task, epics, labels, onClose, onPatch, onAddNote }: TaskSheetProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [blockedReason, setBlockedReason] = useState("");
@@ -46,6 +49,7 @@ export function TaskSheet({ task, epics, onClose, onPatch, onAddNote }: TaskShee
   if (!task) return null;
 
   const repoEpics = epics.filter((e) => e.repo_id === task.repo_id);
+  const repoLabels = labels.filter((l) => l.repo_id === task.repo_id);
   const dirtyText =
     title.trim() !== task.title ||
     description !== task.description ||
@@ -164,6 +168,12 @@ export function TaskSheet({ task, epics, onClose, onPatch, onAddNote }: TaskShee
             </select>
           </label>
         </div>
+
+        <LabelPicker
+          selected={task.labels}
+          available={repoLabels}
+          onChange={(next) => void onPatch({ labels: next })}
+        />
 
         {task.active_agent && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>

@@ -1,13 +1,16 @@
 import { PriorityGlyph, StatusGlyph } from "../icons";
 import type { TaskStatus, TaskView } from "../types";
+import { defaultLabelColor } from "../types";
 
 interface TaskRowProps {
   task: TaskView;
   focused: boolean;
   showEpic: boolean;
   showRepo: boolean;
+  labelColors: Record<string, string>;
   onSelect: () => void;
   onChangeStatus: (next: TaskStatus) => void;
+  onClickLabel?: (label: string) => void;
 }
 
 const CYCLE_ORDER: TaskStatus[] = ["ready", "in_progress", "blocked", "done"];
@@ -17,17 +20,23 @@ export function TaskRow({
   focused,
   showEpic,
   showRepo,
+  labelColors,
   onSelect,
   onChangeStatus,
+  onClickLabel,
 }: TaskRowProps) {
   const nextStatus = (): TaskStatus => {
     const idx = CYCLE_ORDER.indexOf(task.status);
     return CYCLE_ORDER[(idx + 1) % CYCLE_ORDER.length];
   };
 
+  const visibleLabels = task.labels.slice(0, 3);
+  const extraLabelCount = Math.max(0, task.labels.length - visibleLabels.length);
+
   const hasMeta = Boolean(
     task.active_agent ||
       (task.blocked_reason && task.status === "blocked") ||
+      task.labels.length > 0 ||
       (showEpic && task.epic_title),
   );
 
@@ -66,6 +75,30 @@ export function TaskRow({
         {task.blocked_reason && task.status === "blocked" && (
           <span className="wait-chip hide-on-hover">{task.blocked_reason}</span>
         )}
+        {visibleLabels.map((lbl) => (
+          <button
+            key={lbl}
+            type="button"
+            className="label-chip label-chip-btn"
+            title={`Filter by label: ${lbl}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClickLabel?.(lbl);
+            }}
+          >
+            <span
+              className="label-dot"
+              style={{
+                backgroundColor:
+                  labelColors[`${task.repo_id}:${lbl}`] ??
+                  labelColors[lbl] ??
+                  defaultLabelColor(lbl),
+              }}
+            />
+            {lbl}
+          </button>
+        ))}
+        {extraLabelCount > 0 && <span className="label-chip">+{extraLabelCount}</span>}
         {showEpic && task.epic_title && (
           <span className="epic-chip hide-on-hover">
             <span

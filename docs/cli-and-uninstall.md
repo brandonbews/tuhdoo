@@ -16,7 +16,7 @@ tuhdoo ships as a single Rust binary (`tuhdoo`) with no external runtime depende
 | `tuhdoo service status` | Check whether the background daemon service is running. |
 | `tuhdoo service uninstall` | Stop and remove the background daemon service. |
 | `tuhdoo open [--url ...]` | Auto-attach the current Git repo (if inside one) and open the Web App in your browser. |
-| `tuhdoo add <title> [--ready] [-p 0..3] [-e <epic>] [-d <desc>]` | Quickly capture a task from the terminal (talks to the running daemon for instant SSE updates, or writes locally if stopped). |
+| `tuhdoo add <title> [--ready] [-p 0..3] [-e <epic>] [-l <label>] [-d <desc>]` | Quickly capture a task from the terminal (talks to the running daemon for instant SSE updates, or writes locally if stopped). |
 | `tuhdoo repo list` | List all registered repositories and any private-ledger mappings (routed through the running daemon when available). |
 | `tuhdoo repo map <ledger-remote>` | Redirect the current repo's `refs/tuhdoo/data` to a separate private Git remote. |
 | `tuhdoo repo unmap` | Remove a private-ledger redirect and revert to the repo's own `refs/tuhdoo/data`. |
