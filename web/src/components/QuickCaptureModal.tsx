@@ -41,20 +41,32 @@ export function QuickCaptureModal({
   const [epicId, setEpicId] = useState<string>(defaultEpicId ?? "");
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const prevOpenRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
-    const fallbackRepo =
-      defaultRepo && defaultRepo !== "all" ? defaultRepo : repos[0]?.id ?? "";
-    setRepo(fallbackRepo);
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open || wasOpen) return;
+
+    const defaultEpic = defaultEpicId ? epics.find((e) => e.id === defaultEpicId) : undefined;
+    const initialRepo =
+      defaultEpic?.repo_id ??
+      (defaultRepo && defaultRepo !== "all" ? defaultRepo : repos[0]?.id ?? "");
+
+    setRepo(initialRepo);
     setStatus(defaultStatus);
-    setEpicId(defaultEpicId ?? "");
+    setPriority("1");
+    setEpicId(defaultEpic ? defaultEpic.id : "");
     setSelectedLabels([]);
     setTitle("");
     setDescription("");
-    setTimeout(() => inputRef.current?.focus(), 10);
-  }, [open, defaultRepo, defaultStatus, defaultEpicId, repos]);
+    setError(null);
+    const timer = setTimeout(() => inputRef.current?.focus(), 10);
+    return () => clearTimeout(timer);
+  }, [open, defaultRepo, defaultStatus, defaultEpicId, repos, epics]);
 
   if (!open) return null;
 
@@ -63,8 +75,10 @@ export function QuickCaptureModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !repo) return;
+    if (submittingRef.current || !title.trim() || !repo) return;
+    submittingRef.current = true;
     setSubmitting(true);
+    setError(null);
     try {
       await onCreate({
         repo,
@@ -76,7 +90,10 @@ export function QuickCaptureModal({
         labels: selectedLabels,
       });
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -90,6 +107,7 @@ export function QuickCaptureModal({
     >
       <form className="modal" onSubmit={handleSubmit}>
         <div className="modal-title">New task</div>
+        {error && <div className="inline-err">{error}</div>}
         <input
           ref={inputRef}
           className="sheet-title-input"
@@ -105,6 +123,7 @@ export function QuickCaptureModal({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
               void handleSubmit(e);
@@ -121,6 +140,7 @@ export function QuickCaptureModal({
             {repos.length > 1 && (
               <label className="prop-pill">
                 <select
+                  aria-label="Repository"
                   value={repo}
                   onChange={(e) => {
                     setRepo(e.target.value);
@@ -130,14 +150,18 @@ export function QuickCaptureModal({
                 >
                   {repos.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.id}
+                      {r.name}
                     </option>
                   ))}
                 </select>
               </label>
             )}
             <label className="prop-pill">
-              <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)}>
+              <select
+                aria-label="Status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as TaskStatus)}
+              >
                 <option value="inbox">Inbox</option>
                 <option value="ready">Ready</option>
                 <option value="in_progress">In Progress</option>
@@ -145,7 +169,11 @@ export function QuickCaptureModal({
               </select>
             </label>
             <label className="prop-pill">
-              <select value={priority} onChange={(e) => setPriority(e.target.value)}>
+              <select
+                aria-label="Priority"
+                value={priority}
+                onChange={(e) => setPriority(e.target.value)}
+              >
                 <option value="">No priority</option>
                 <option value="0">Urgent</option>
                 <option value="1">High</option>
@@ -154,7 +182,7 @@ export function QuickCaptureModal({
               </select>
             </label>
             <label className="prop-pill">
-              <select value={epicId} onChange={(e) => setEpicId(e.target.value)}>
+              <select aria-label="Epic" value={epicId} onChange={(e) => setEpicId(e.target.value)}>
                 <option value="">No Epic</option>
                 {repoEpics.map((ep) => (
                   <option key={ep.id} value={ep.id}>
@@ -168,7 +196,11 @@ export function QuickCaptureModal({
             <button type="button" className="btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting || !title.trim()}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting || !title.trim() || !repo}
+            >
               {submitting ? "Creating…" : "Create"}
             </button>
           </div>

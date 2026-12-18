@@ -47,7 +47,10 @@ export function TaskRow({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === "Enter") onSelect();
+        if (e.target === e.currentTarget && e.key === "Enter") {
+          e.preventDefault();
+          onSelect();
+        }
       }}
     >
       <PriorityGlyph priority={task.priority} />

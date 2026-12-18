@@ -16,6 +16,7 @@ interface SidebarProps {
   activeAgentCount: number;
   onSyncNow: () => void;
   syncing: boolean;
+  onSignOut?: () => void;
 }
 
 export function Sidebar({
@@ -32,6 +33,7 @@ export function Sidebar({
   activeAgentCount,
   onSyncNow,
   syncing,
+  onSignOut,
 }: SidebarProps) {
   return (
     <aside className="rail">
@@ -138,6 +140,7 @@ export function Sidebar({
             type="button"
             className="nav-mini-btn"
             title="New Epic"
+            disabled={repos.length === 0}
             onClick={onOpenNewEpic}
           >
             +
@@ -194,6 +197,11 @@ export function Sidebar({
           <span>
             <kbd>/</kbd> Search
           </span>
+          {onSignOut && (
+            <button type="button" className="rail-signout-btn" onClick={onSignOut}>
+              Sign out
+            </button>
+          )}
         </div>
       </div>
     </aside>

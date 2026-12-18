@@ -197,6 +197,14 @@ body {
   background: var(--muted);
   color: var(--fg);
 }
+.nav-mini-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.nav-mini-btn:disabled:hover {
+  background: transparent;
+  color: var(--muted-fg);
+}
 
 .nav-item {
   display: flex;
@@ -286,9 +294,29 @@ body {
 .kbd-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   font-size: 11px;
   opacity: 0.78;
+}
+
+.rail-signout-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--muted-fg);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.rail-signout-btn:hover {
+  background: var(--muted);
+  color: var(--fg);
+}
+
+.mobile-only {
+  display: none;
 }
 
 kbd {
@@ -406,6 +434,10 @@ kbd {
 }
 .btn:hover {
   background: var(--muted);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn-primary {
@@ -677,6 +709,9 @@ kbd {
   flex-direction: column;
   gap: 10px;
 }
+.triage-card.focused {
+  border-color: var(--primary);
+}
 
 .triage-top {
   display: flex;
@@ -885,6 +920,31 @@ kbd {
   font-size: 14px;
   font-weight: 600;
   color: var(--muted-fg);
+}
+
+.modal-hint {
+  font-size: 12.5px;
+  color: var(--muted-fg);
+}
+
+.modal-foot-note {
+  font-size: 11.5px;
+  color: var(--muted-fg);
+}
+
+.auth-backdrop {
+  z-index: 70;
+  backdrop-filter: blur(4px);
+}
+
+.inline-err {
+  background: var(--danger-surface);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .modal-foot {
@@ -1137,6 +1197,9 @@ kbd {
   .rail-epics,
   .rail-footer {
     display: none;
+  }
+  .mobile-only {
+    display: inline-flex;
   }
   .nav-group {
     flex-direction: row;
