@@ -1,13 +1,14 @@
 //! Streamable HTTP MCP endpoint (`/mcp`) exposing the 9-tool agent surface.
 
 use crate::api::parse_task_status_strict;
+use crate::run_blocking;
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::{Value, json};
-use tuhdoo_core::{ActiveAgent, EpicStatus, Priority, TaskStatus, system_now_ms};
+use tuhdoo_core::{ActiveAgent, EpicStatus, Priority, system_now_ms};
 use tuhdoo_store::{
     CreateTaskInput, Store, StoreError, TaskFilter, UpdateTaskInput, UpsertEpicInput,
 };
@@ -19,37 +20,162 @@ Pass `repo` (any local repository path, worktree path, or registered slug); unkn
 Use `manage_repo` to list repos (including each repo's label catalog), attach explicitly, map a private ledger remote, or sync. \
 Use Epics (`upsert_epic`, `get_epic`, `add_note`) to store living Markdown project specs and decision logs, and Tasks (`list_tasks` with optional `label`/`exclude_label`, `create_task` with optional `blocked_by` and `labels`, `update_task` with atomic CAS `expected_status`, `add_note`) to coordinate execution.";
 
-#[derive(Debug, Deserialize)]
-pub struct JsonRpcRequest {
-    #[allow(dead_code)]
-    pub jsonrpc: Option<String>,
-    pub id: Option<Value>,
-    pub method: String,
-    #[serde(default)]
-    pub params: Value,
+#[derive(Debug, Clone, Copy)]
+enum McpTool {
+    ListTasks,
+    GetTask,
+    CreateTask,
+    UpdateTask,
+    AddNote,
+    ListEpics,
+    GetEpic,
+    UpsertEpic,
+    ManageRepo,
+}
+
+impl McpTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "list_tasks" => Some(Self::ListTasks),
+            "get_task" => Some(Self::GetTask),
+            "create_task" => Some(Self::CreateTask),
+            "update_task" => Some(Self::UpdateTask),
+            "add_note" => Some(Self::AddNote),
+            "list_epics" => Some(Self::ListEpics),
+            "get_epic" => Some(Self::GetEpic),
+            "upsert_epic" => Some(Self::UpsertEpic),
+            "manage_repo" => Some(Self::ManageRepo),
+            _ => None,
+        }
+    }
 }
 
 pub async fn handle_mcp_post(
     State(store): State<Store>,
     headers: HeaderMap,
-    Json(req): Json<JsonRpcRequest>,
+    body: Bytes,
 ) -> Response {
     let default_repo = headers
         .get("x-tuhdoo-repo")
         .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .and_then(|raw| String::from_utf8(crate::percent_decode_bytes(raw)).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
-    // JSON-RPC notifications have no `id` and expect 202 Accepted with empty body.
-    let Some(id) = req.id else {
-        return StatusCode::ACCEPTED.into_response();
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                Json(err_rpc(Value::Null, -32700, "Parse error".into())),
+            )
+                .into_response();
+        }
     };
 
-    let response = match req.method.as_str() {
+    match parsed {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return (
+                    StatusCode::OK,
+                    Json(err_rpc(
+                        Value::Null,
+                        -32600,
+                        "Invalid Request: empty batch".into(),
+                    )),
+                )
+                    .into_response();
+            }
+            let mut responses = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(resp) = handle_single_rpc(&store, item, default_repo.as_deref()).await {
+                    responses.push(resp);
+                }
+            }
+            if responses.is_empty() {
+                StatusCode::ACCEPTED.into_response()
+            } else {
+                (StatusCode::OK, Json(Value::Array(responses))).into_response()
+            }
+        }
+        other => match handle_single_rpc(&store, other, default_repo.as_deref()).await {
+            Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+    }
+}
+
+async fn handle_single_rpc(store: &Store, raw: Value, default_repo: Option<&str>) -> Option<Value> {
+    let Value::Object(mut obj) = raw else {
+        return Some(err_rpc(
+            Value::Null,
+            -32600,
+            "Invalid Request: expected JSON object".into(),
+        ));
+    };
+
+    let id = match obj.remove("id") {
+        None => None,
+        Some(v @ (Value::String(_) | Value::Number(_))) => Some(v),
+        Some(Value::Null) => {
+            return Some(err_rpc(
+                Value::Null,
+                -32600,
+                "Invalid Request: `id` must not be null".into(),
+            ));
+        }
+        Some(_) => {
+            return Some(err_rpc(
+                Value::Null,
+                -32600,
+                "Invalid Request: `id` must be a string or number".into(),
+            ));
+        }
+    };
+
+    let err_id = id.clone().unwrap_or(Value::Null);
+
+    let jsonrpc_ok = obj
+        .get("jsonrpc")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == "2.0");
+    if !jsonrpc_ok {
+        return Some(err_rpc(
+            err_id,
+            -32600,
+            "Invalid Request: `jsonrpc` must be \"2.0\"".into(),
+        ));
+    }
+
+    let Some(method) = obj.remove("method").and_then(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    }) else {
+        return Some(err_rpc(
+            err_id,
+            -32600,
+            "Invalid Request: `method` must be a string".into(),
+        ));
+    };
+
+    let params = match obj.remove("params") {
+        None => json!({}),
+        Some(v @ (Value::Object(_) | Value::Array(_))) => v,
+        Some(_) => {
+            return Some(err_rpc(
+                err_id,
+                -32600,
+                "Invalid Request: `params` must be an object or array".into(),
+            ));
+        }
+    };
+
+    // Valid JSON-RPC notifications have no `id` and expect no response payload.
+    let id = id?;
+
+    let response = match method.as_str() {
         "initialize" => {
-            let client_ver = req
-                .params
+            let client_ver = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or(SUPPORTED_PROTOCOL);
@@ -75,14 +201,40 @@ pub async fn handle_mcp_post(
         "ping" => ok_rpc(id, json!({})),
         "tools/list" => ok_rpc(id, json!({ "tools": tool_definitions() })),
         "tools/call" => {
-            let name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = req
-                .params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let Some(params_obj) = params.as_object() else {
+                return Some(err_rpc(
+                    id,
+                    -32602,
+                    "Invalid params: `params` must be an object".into(),
+                ));
+            };
+            let Some(name) = params_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(err_rpc(
+                    id,
+                    -32602,
+                    "Invalid params: missing tool `name`".into(),
+                ));
+            };
+            let Some(tool) = McpTool::from_name(name) else {
+                return Some(err_rpc(id, -32602, format!("unknown tool: {name}")));
+            };
+            let args = match params_obj.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v @ Value::Object(_)) => v.clone(),
+                Some(_) => {
+                    return Some(err_rpc(
+                        id,
+                        -32602,
+                        "Invalid params: `arguments` must be an object".into(),
+                    ));
+                }
+            };
 
-            match dispatch_tool(&store, name, args, default_repo.as_deref()).await {
+            match dispatch_tool(store, tool, args, default_repo).await {
                 Ok(payload) => {
                     let pretty = serde_json::to_string_pretty(&payload)
                         .unwrap_or_else(|_| payload.to_string());
@@ -106,7 +258,7 @@ pub async fn handle_mcp_post(
         other => err_rpc(id, -32601, format!("method not found: {other}")),
     };
 
-    (StatusCode::OK, Json(response)).into_response()
+    Some(response)
 }
 
 pub async fn handle_mcp_delete() -> StatusCode {
@@ -119,6 +271,39 @@ fn ok_rpc(id: Value, result: Value) -> Value {
 
 fn err_rpc(id: Value, code: i64, message: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn parse_priority_value(value: &Value) -> Result<Priority, StoreError> {
+    let v = value
+        .as_u64()
+        .ok_or_else(|| StoreError::InvalidInput("priority must be an integer 0..=3".into()))?;
+    let byte =
+        u8::try_from(v).map_err(|_| StoreError::InvalidInput(format!("invalid priority: {v}")))?;
+    Priority::from_u8(byte)
+        .ok_or_else(|| StoreError::InvalidInput(format!("invalid priority: {v}")))
+}
+
+fn resolve_optional_mcp_repo(
+    store: &Store,
+    args: &Value,
+    header_repo: Option<&str>,
+    allow_all: bool,
+) -> Result<Option<String>, StoreError> {
+    if let Some(r) = args
+        .get("repo")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if allow_all && r.eq_ignore_ascii_case("all") {
+            return Ok(None);
+        }
+        return store.resolve_repo_id(r).map(Some);
+    }
+    if let Some(r) = header_repo {
+        return Ok(store.resolve_repo_id(r).ok());
+    }
+    Ok(None)
 }
 
 fn resolve_mcp_repo(
@@ -134,8 +319,10 @@ fn resolve_mcp_repo(
     {
         return store.resolve_repo_id(r);
     }
-    if let Some(r) = header_repo {
-        return store.resolve_repo_id(r);
+    if let Some(r) = header_repo
+        && let Ok(id) = store.resolve_repo_id(r)
+    {
+        return Ok(id);
     }
     let repos = store.list_repos()?;
     if repos.len() == 1 {
@@ -148,24 +335,41 @@ fn resolve_mcp_repo(
 
 async fn dispatch_tool(
     store: &Store,
-    name: &str,
+    tool: McpTool,
     args: Value,
     header_repo: Option<&str>,
 ) -> Result<Value, StoreError> {
-    match name {
-        "list_tasks" => {
-            let repo_id = match args
-                .get("repo")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "all")
-            {
-                Some(r) => Some(store.resolve_repo_id(r)?),
-                None => match header_repo {
-                    Some(r) => Some(store.resolve_repo_id(r)?),
-                    None => None,
-                },
-            };
+    if matches!(tool, McpTool::ManageRepo)
+        && args.get("action").and_then(Value::as_str) == Some("sync")
+    {
+        let store_resolve = store.clone();
+        let header_owned = header_repo.map(ToOwned::to_owned);
+        let repo =
+            run_blocking(move || resolve_mcp_repo(&store_resolve, &args, header_owned.as_deref()))
+                .await?;
+        let outcome = store.sync_repo(&repo).await?;
+        return Ok(json!({
+            "ok": true,
+            "repo_id": repo,
+            "outcome": format!("{outcome:?}").to_lowercase(),
+        }));
+    }
+
+    let store_owned = store.clone();
+    let header_owned = header_repo.map(ToOwned::to_owned);
+    run_blocking(move || dispatch_tool_sync(&store_owned, tool, args, header_owned.as_deref()))
+        .await
+}
+
+fn dispatch_tool_sync(
+    store: &Store,
+    tool: McpTool,
+    args: Value,
+    header_repo: Option<&str>,
+) -> Result<Value, StoreError> {
+    match tool {
+        McpTool::ListTasks => {
+            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, true)?;
 
             let statuses = match args.get("status") {
                 Some(Value::String(s)) => {
@@ -187,13 +391,10 @@ async fn dispatch_tool(
                 _ => None,
             };
 
-            let priority =
-                match args.get("priority").and_then(Value::as_u64) {
-                    Some(v) => Some(Priority::from_u8(v as u8).ok_or_else(|| {
-                        StoreError::InvalidInput(format!("invalid priority: {v}"))
-                    })?),
-                    None => None,
-                };
+            let priority = match args.get("priority") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(parse_priority_value(v)?),
+            };
 
             let labels = parse_string_or_array(args.get("label"));
             let exclude_labels = parse_string_or_array(args.get("exclude_label"));
@@ -222,24 +423,19 @@ async fn dispatch_tool(
             Ok(json!({ "tasks": tasks }))
         }
 
-        "get_task" => {
+        McpTool::GetTask => {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_id = args
-                .get("repo")
-                .and_then(Value::as_str)
-                .or(header_repo)
-                .map(|r| store.resolve_repo_id(r))
-                .transpose()?;
+            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
             let detail = store
                 .get_task(repo_id.as_deref(), id)?
                 .ok_or_else(|| StoreError::TaskNotFound(id.to_string()))?;
             Ok(serde_json::to_value(detail)?)
         }
 
-        "create_task" => {
+        McpTool::CreateTask => {
             let repo_id = resolve_mcp_repo(store, &args, header_repo)?;
             let title = args
                 .get("title")
@@ -256,13 +452,10 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .map(parse_task_status_strict)
                 .transpose()?;
-            let priority =
-                match args.get("priority").and_then(Value::as_u64) {
-                    Some(v) => Some(Priority::from_u8(v as u8).ok_or_else(|| {
-                        StoreError::InvalidInput(format!("invalid priority: {v}"))
-                    })?),
-                    None => None,
-                };
+            let priority = match args.get("priority") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(parse_priority_value(v)?),
+            };
             let detail = store.create_task(
                 &repo_id,
                 CreateTaskInput {
@@ -294,16 +487,12 @@ async fn dispatch_tool(
             Ok(serde_json::to_value(detail)?)
         }
 
-        "update_task" => {
+        McpTool::UpdateTask => {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_opt = args
-                .get("repo")
-                .and_then(Value::as_str)
-                .or(header_repo)
-                .map(ToOwned::to_owned);
+            let repo_opt = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
 
             let status = args
                 .get("status")
@@ -319,20 +508,7 @@ async fn dispatch_tool(
             let priority = match args.get("priority") {
                 None => None,
                 Some(Value::Null) => Some(None),
-                Some(Value::Number(n)) => {
-                    let v = n.as_u64().ok_or_else(|| {
-                        StoreError::InvalidInput("priority must be 0..=3 or null".into())
-                    })?;
-                    let p = Priority::from_u8(v as u8).ok_or_else(|| {
-                        StoreError::InvalidInput(format!("invalid priority: {v}"))
-                    })?;
-                    Some(Some(p))
-                }
-                Some(_) => {
-                    return Err(StoreError::InvalidInput(
-                        "priority must be 0..=3 or null".into(),
-                    ));
-                }
+                Some(v) => Some(Some(parse_priority_value(v)?)),
             };
 
             let epic_id = match args.get("epic_id") {
@@ -447,7 +623,7 @@ async fn dispatch_tool(
             Ok(serde_json::to_value(detail)?)
         }
 
-        "add_note" => {
+        McpTool::AddNote => {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
@@ -461,46 +637,30 @@ async fn dispatch_tool(
                 .get("is_agent")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let repo_opt = args.get("repo").and_then(Value::as_str).or(header_repo);
-            let note = store.add_note(repo_opt, id, actor, is_agent, body)?;
+            let repo_opt = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
+            let note = store.add_note(repo_opt.as_deref(), id, actor, is_agent, body)?;
             Ok(serde_json::to_value(note)?)
         }
 
-        "list_epics" => {
-            let repo_id = match args
-                .get("repo")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "all")
-            {
-                Some(r) => Some(store.resolve_repo_id(r)?),
-                None => match header_repo {
-                    Some(r) => Some(store.resolve_repo_id(r)?),
-                    None => None,
-                },
-            };
+        McpTool::ListEpics => {
+            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, true)?;
             let epics = store.list_epics(repo_id.as_deref())?;
             Ok(json!({ "epics": epics }))
         }
 
-        "get_epic" => {
+        McpTool::GetEpic => {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_id = args
-                .get("repo")
-                .and_then(Value::as_str)
-                .or(header_repo)
-                .map(|r| store.resolve_repo_id(r))
-                .transpose()?;
+            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
             let detail = store
                 .get_epic(repo_id.as_deref(), id)?
                 .ok_or_else(|| StoreError::EpicNotFound(id.to_string()))?;
             Ok(serde_json::to_value(detail)?)
         }
 
-        "manage_repo" => {
+        McpTool::ManageRepo => {
             let action = args
                 .get("action")
                 .and_then(Value::as_str)
@@ -514,6 +674,8 @@ async fn dispatch_tool(
                     let raw = args
                         .get("repo")
                         .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                         .or(header_repo)
                         .ok_or_else(|| {
                             StoreError::InvalidInput("`repo` path is required for attach".into())
@@ -541,22 +703,13 @@ async fn dispatch_tool(
                     let view = store.set_ledger_mapping(&repo, None)?;
                     Ok(serde_json::to_value(view)?)
                 }
-                "sync" => {
-                    let repo = resolve_mcp_repo(store, &args, header_repo)?;
-                    let outcome = store.sync_repo(&repo).await?;
-                    Ok(json!({
-                        "ok": true,
-                        "repo_id": repo,
-                        "outcome": format!("{outcome:?}").to_lowercase(),
-                    }))
-                }
                 other => Err(StoreError::InvalidInput(format!(
                     "unknown manage_repo action: {other} (expected list, attach, map_ledger, unmap_ledger, or sync)"
                 ))),
             }
         }
 
-        "upsert_epic" => {
+        McpTool::UpsertEpic => {
             let repo_id = resolve_mcp_repo(store, &args, header_repo)?;
             let status = match args.get("status").and_then(Value::as_str) {
                 None => None,
@@ -573,20 +726,7 @@ async fn dispatch_tool(
             let priority = match args.get("priority") {
                 None => None,
                 Some(Value::Null) => Some(None),
-                Some(Value::Number(n)) => {
-                    let v = n.as_u64().ok_or_else(|| {
-                        StoreError::InvalidInput("priority must be 0..=3 or null".into())
-                    })?;
-                    let p = Priority::from_u8(v as u8).ok_or_else(|| {
-                        StoreError::InvalidInput(format!("invalid priority: {v}"))
-                    })?;
-                    Some(Some(p))
-                }
-                Some(_) => {
-                    return Err(StoreError::InvalidInput(
-                        "priority must be 0..=3 or null".into(),
-                    ));
-                }
+                Some(v) => Some(Some(parse_priority_value(v)?)),
             };
             let color = match args.get("color") {
                 None => None,
@@ -617,8 +757,6 @@ async fn dispatch_tool(
             )?;
             Ok(serde_json::to_value(epic)?)
         }
-
-        other => Err(StoreError::InvalidInput(format!("unknown tool: {other}"))),
     }
 }
 
@@ -830,6 +968,3 @@ fn parse_string_or_array(v: Option<&Value>) -> Option<Vec<String>> {
         _ => None,
     }
 }
-
-#[allow(dead_code)]
-fn _status_check(_: TaskStatus) {}

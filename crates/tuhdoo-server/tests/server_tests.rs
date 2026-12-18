@@ -782,3 +782,1023 @@ async fn rest_and_mcp_labels_crud_and_filtering() {
         serde_json::from_str(clear_upd["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(clear_payload["labels"], json!([]));
 }
+
+async fn send_mcp_with_header(
+    app: &axum::Router,
+    body: Value,
+    header_repo: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(repo) = header_repo {
+        builder = builder.header("x-tuhdoo-repo", repo);
+    }
+    let req = builder.body(Body::from(body.to_string())).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    (status, val)
+}
+
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::new();
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn cors_removed_and_host_origin_allowlist_enforced_when_unauthenticated() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store.clone());
+
+    // No wildcard CORS headers on normal requests
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/health")
+                .header(header::HOST, "127.0.0.1:7420")
+                .header(header::ORIGIN, "http://127.0.0.1:7420")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+
+    // Allowed hosts: localhost, 127.0.0.1, [::1], and *.ts.net (case-insensitive, optional port)
+    for host in [
+        "localhost",
+        "LOCALHOST:7420",
+        "127.0.0.1",
+        "127.0.0.1:7420",
+        "[::1]",
+        "[::1]:7420",
+        "my-mac.tail1234.ts.net",
+        "MY-MAC.Tail1234.TS.NET:7420",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/health")
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "expected host {host} allowed"
+        );
+    }
+
+    // Disallowed hosts rejected with 403 Forbidden
+    for bad_host in [
+        "evil.com",
+        "evil.com:7420",
+        "localhost.evil.com",
+        "ts.net",
+        ".ts.net",
+        "evil.ts.net.attacker.com",
+        "foo..ts.net",
+        "127.0.0.1:0",
+        "127.0.0.1:99999",
+        "127.0.0.1:",
+        "",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/health")
+                    .header(header::HOST, bad_host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected host {bad_host:?} rejected"
+        );
+    }
+
+    // Multiple Host headers rejected with 403
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/health")
+                .header(header::HOST, "127.0.0.1:7420")
+                .header(header::HOST, "evil.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Cross-origin browser requests rejected with 403 when unauthenticated,
+    // including mismatched local hosts/ports and foreign *.ts.net origins
+    for (host, origin) in [
+        ("127.0.0.1:7420", "https://evil.com"),
+        ("127.0.0.1:7420", "https://attacker.tail9999.ts.net"),
+        ("victim.tail1234.ts.net", "https://attacker.tail9999.ts.net"),
+        ("127.0.0.1:7420", "http://localhost:9999"),
+        ("127.0.0.1:7420", "http://127.0.0.1:9999"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(header::HOST, host)
+                    .header(header::ORIGIN, origin)
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected Host={host} Origin={origin} rejected"
+        );
+    }
+
+    // Matching Tailscale/local Origins allowed (including default port normalization)
+    for (host, origin) in [
+        (
+            "my-mac.tail1234.ts.net:7420",
+            "https://my-mac.tail1234.ts.net:7420",
+        ),
+        ("my-mac.tail1234.ts.net", "https://my-mac.tail1234.ts.net"),
+        (
+            "my-mac.tail1234.ts.net:443",
+            "https://my-mac.tail1234.ts.net",
+        ),
+        ("LOCALHOST:80", "http://localhost"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/health")
+                    .header(header::HOST, host)
+                    .header(header::ORIGIN, origin)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "expected Host={host} Origin={origin} allowed"
+        );
+    }
+
+    // When auth token is configured, hosted domains are permitted (guarded by bearer auth)
+    store.set_runtime_auth_token(Some("hosted-token".into()));
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/health")
+                .header(header::HOST, "tuhdoo.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn spa_fallback_rejects_api_mcp_non_get_and_traversal_paths() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store.clone());
+
+    // Unknown /api, /api/*, /mcp/* return JSON 404 (not 200 HTML)
+    for (method, path) in [
+        (Method::GET, "/api"),
+        (Method::GET, "/api/v1/does-not-exist"),
+        (Method::POST, "/api/v1/does-not-exist"),
+        (Method::GET, "/mcp/unknown"),
+        (Method::POST, "/mcp/unknown"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method.clone())
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("application/json"), "{method} {path}: {ct}");
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body.get("error").is_some());
+    }
+
+    // Non-GET/HEAD on SPA paths returns 405 Method Not Allowed
+    for (method, path) in [
+        (Method::POST, "/"),
+        (Method::DELETE, "/inbox"),
+        (Method::PUT, "/epics"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method.clone())
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} {path}"
+        );
+    }
+
+    // HEAD / returns 200 with empty body and Content-Length
+    let head_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri("/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert!(head_resp.headers().get(header::CONTENT_LENGTH).is_some());
+    let head_bytes = head_resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(head_bytes.is_empty());
+
+    // Paths containing `..` or `\` (raw or percent-encoded) are rejected
+    for bad_path in ["/../secret", "/foo/../bar", "/%2e%2e/secret", "/foo%5cbar"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(bad_path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad_path}");
+    }
+
+    // Unknown /api/* and /mcp/* still require auth when configured (do not bypass auth)
+    store.set_runtime_auth_token(Some("secret".into()));
+    for unknown_path in ["/api/v1/does-not-exist", "/mcp/unknown"] {
+        let (status, _) = send_json(&app, Method::GET, unknown_path, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{unknown_path}");
+        let (status, _) = send_json(&app, Method::GET, unknown_path, None, Some("secret")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown_path}");
+    }
+}
+
+#[tokio::test]
+async fn query_token_restricted_to_get_events_with_percent_decoding() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let token = "sec+ret/1=2&x";
+    store.set_runtime_auth_token(Some(token.into()));
+    let app = build_router(store);
+
+    let encoded = "sec%2Bret%2F1%3D2%26x";
+
+    // ?token= rejected on REST endpoints and /mcp
+    let (status, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/repos?token={encoded}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/mcp?token={encoded}"),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // ?token= rejected on non-GET /api/v1/events
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/events?token={encoded}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Wrong ?token= rejected on GET /api/v1/events
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/events?token=wrong-token-0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid percent-decoded ?token= accepted on GET /api/v1/events
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/v1/events?token={encoded}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/event-stream"), "got {ct}");
+
+    // Authorization: Bearer still works on /api/v1/repos and /mcp
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/repos", None, Some(token)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mcp_repo_all_overrides_header_and_header_is_soft_percent_decoded_default() {
+    let tmp = TempDir::new().unwrap();
+    let repo_a = tmp.path().join("café repo");
+    let repo_b = tmp.path().join("beta-repo");
+    let not_a_repo = tmp.path().join("plain-folder");
+    init_git_repo(&repo_a);
+    init_git_repo(&repo_b);
+    std::fs::create_dir_all(&not_a_repo).unwrap();
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    // Percent-encoded non-ASCII X-Tuhdoo-Repo auto-attaches repo_a
+    let encoded_a = percent_encode_path(repo_a.to_str().unwrap());
+    let (status, t_a) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "title": "Task in café" }
+            }
+        }),
+        Some(&encoded_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(t_a["result"]["isError"], false);
+    let t_a_payload: Value =
+        serde_json::from_str(t_a["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let task_a_id = t_a_payload["display_id"].as_str().unwrap().to_string();
+
+    let (_, e_a) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_epic",
+                "arguments": { "title": "Epic A" }
+            }
+        }),
+        Some(&encoded_a),
+    )
+    .await;
+    assert_eq!(e_a["result"]["isError"], false);
+
+    // With only 1 repo registered, a non-git X-Tuhdoo-Repo is ignored as soft default
+    let not_git_str = not_a_repo.to_str().unwrap();
+    let (_, soft_create) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "title": "Soft fallback task" }
+            }
+        }),
+        Some(not_git_str),
+    )
+    .await;
+    assert_eq!(soft_create["result"]["isError"], false);
+
+    let (_, soft_get) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_task",
+                "arguments": { "id": task_a_id }
+            }
+        }),
+        Some(not_git_str),
+    )
+    .await;
+    assert_eq!(soft_get["result"]["isError"], false);
+
+    let (_, soft_update) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": { "id": task_a_id, "status": "ready" }
+            }
+        }),
+        Some(not_git_str),
+    )
+    .await;
+    assert_eq!(soft_update["result"]["isError"], false);
+
+    let (_, soft_note) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "add_note",
+                "arguments": { "id": task_a_id, "body": "works with non-git cwd" }
+            }
+        }),
+        Some(not_git_str),
+    )
+    .await;
+    assert_eq!(soft_note["result"]["isError"], false);
+
+    // Explicit invalid `repo` argument STILL fails
+    let (_, explicit_bad) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "list_tasks",
+                "arguments": { "repo": not_git_str }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(explicit_bad["result"]["isError"], true);
+
+    // Create task and epic in repo_b
+    let (_, t_b) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "repo": repo_b.to_str().unwrap(), "title": "Task in beta" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(t_b["result"]["isError"], false);
+
+    let (_, e_b) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_epic",
+                "arguments": { "repo": repo_b.to_str().unwrap(), "title": "Epic B" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(e_b["result"]["isError"], false);
+
+    // Without explicit repo, X-Tuhdoo-Repo scopes to repo_a (2 tasks, 1 epic)
+    let (_, scoped_tasks) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "list_tasks", "arguments": {} }
+        }),
+        Some(&encoded_a),
+    )
+    .await;
+    let scoped_tasks_json: Value = serde_json::from_str(
+        scoped_tasks["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scoped_tasks_json["tasks"].as_array().unwrap().len(), 2);
+
+    // With explicit "repo": "ALL" (case-insensitive), ignores X-Tuhdoo-Repo and returns all 3 tasks
+    let (_, all_tasks) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "list_tasks", "arguments": { "repo": "ALL" } }
+        }),
+        Some(&encoded_a),
+    )
+    .await;
+    let all_tasks_json: Value =
+        serde_json::from_str(all_tasks["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(all_tasks_json["tasks"].as_array().unwrap().len(), 3);
+
+    // Same for list_epics: "repo": "all" returns both epics despite X-Tuhdoo-Repo
+    let (_, all_epics) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "list_epics", "arguments": { "repo": "all" } }
+        }),
+        Some(&encoded_a),
+    )
+    .await;
+    let all_epics_json: Value =
+        serde_json::from_str(all_epics["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(all_epics_json["epics"].as_array().unwrap().len(), 2);
+
+    // Soft non-git header on list_tasks/list_epics returns cross-repo results
+    let (_, soft_list) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": { "name": "list_tasks", "arguments": {} }
+        }),
+        Some(not_git_str),
+    )
+    .await;
+    assert_eq!(soft_list["result"]["isError"], false);
+    let soft_list_json: Value =
+        serde_json::from_str(soft_list["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(soft_list_json["tasks"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn mcp_priority_rejects_overflow_negative_and_non_integer_across_all_tools() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("prio-repo");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+    let repo = repo_dir.to_str().unwrap();
+
+    // Seed a valid task and epic
+    let (_, created) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "repo": repo, "title": "Seed task", "priority": 2 }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false);
+    let created_payload: Value =
+        serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let task_id = created_payload["display_id"].as_str().unwrap().to_string();
+
+    for bad_priority in [
+        json!(256),
+        json!(-1),
+        json!(4),
+        json!("1"),
+        json!(1.5),
+        json!(true),
+    ] {
+        for (tool, args) in [
+            (
+                "list_tasks",
+                json!({ "repo": repo, "priority": bad_priority }),
+            ),
+            (
+                "create_task",
+                json!({ "repo": repo, "title": "Bad", "priority": bad_priority }),
+            ),
+            (
+                "update_task",
+                json!({ "repo": repo, "id": task_id, "priority": bad_priority }),
+            ),
+            (
+                "upsert_epic",
+                json!({ "repo": repo, "title": "Bad epic", "priority": bad_priority }),
+            ),
+        ] {
+            let (status, resp) = send_mcp_with_header(
+                &app,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "expected {tool} to reject priority={bad_priority}, got {resp}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn mcp_jsonrpc_compliance_errors_and_batches() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    // 1. Invalid JSON -> -32700 Parse error with id: null
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{not valid json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["error"]["code"], -32700);
+    assert!(body["id"].is_null());
+
+    // 2. id: null -> -32600 Invalid Request
+    let (status, body) = send_mcp_with_header(
+        &app,
+        json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32600);
+
+    // 3. Bad jsonrpc version -> -32600
+    let (status, body) = send_mcp_with_header(
+        &app,
+        json!({ "jsonrpc": "1.0", "id": 7, "method": "ping" }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], 7);
+    assert_eq!(body["error"]["code"], -32600);
+
+    // 4. Empty batch -> -32600
+    let (status, body) = send_mcp_with_header(&app, json!([]), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32600);
+
+    // 5. Invalid notification object (missing jsonrpc/method) -> -32600, NOT 202
+    let (status, body) = send_mcp_with_header(&app, json!({ "foo": "bar" }), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32600);
+
+    // 6. Unknown or missing tool name in tools/call -> -32602
+    let (status, body) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "nonexistent_tool", "arguments": {} }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], 10);
+    assert_eq!(body["error"]["code"], -32602);
+
+    let (status, body) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "arguments": {} }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], 11);
+    assert_eq!(body["error"]["code"], -32602);
+
+    // 7. Mixed batch returns only non-notification responses in an array
+    let (status, batch) = send_mcp_with_header(
+        &app,
+        json!([
+            { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+            { "jsonrpc": "2.0", "method": "notifications/initialized" },
+            { "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
+        ]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = batch.as_array().expect("batch should return JSON array");
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 1);
+    assert_eq!(arr[1]["id"], 2);
+
+    // 8. Notification-only batch returns 202 Accepted with empty body
+    let (status, empty) = send_mcp_with_header(
+        &app,
+        json!([
+            { "jsonrpc": "2.0", "method": "notifications/initialized" }
+        ]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(empty.is_null());
+}
+
+#[tokio::test]
+async fn import_v0_rest_endpoint_and_not_a_git_repo_maps_to_400() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("legacy-repo");
+    init_git_repo(&repo_dir);
+
+    // Populate a legacy v0 `tuhdoo` orphan branch
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@local")
+            .env("GIT_COMMITTER_NAME", "tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@local")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+    };
+    git(&["checkout", "--orphan", "tuhdoo", "--quiet"]);
+    git(&["rm", "-rf", "--quiet", "."]);
+    let ev_dir = repo_dir.join("events/2026/01/01");
+    std::fs::create_dir_all(&ev_dir).unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAV.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "type": "task.created",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": {
+    "title": "Legacy task",
+    "status": "open",
+    "priority": 1,
+    "labels": ["migration"]
+  }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ev_dir.join("01ARZ3NDEKTSV4RRFFQ69G5FAY.json"),
+        r#"{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+  "type": "note.added",
+  "actor": "you",
+  "machine": "laptop",
+  "task": "t-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "data": { "text": "Imported note" }
+}"#,
+    )
+    .unwrap();
+    git(&["add", "events"]);
+    git(&["commit", "-m", "v0 events", "--quiet"]);
+    git(&["checkout", "main", "--quiet"]);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    // Non-git directory maps to 400 Bad Request (not 500)
+    let non_git = tmp.path().join("not-git");
+    std::fs::create_dir_all(&non_git).unwrap();
+    let (status, err_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": non_git.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err_body["error"].as_str().unwrap().contains("not a git"));
+
+    // Attach repo
+    let (status, repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": repo_dir.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let repo_id = repo["id"].as_str().unwrap().to_string();
+
+    // Empty source_ref rejected with 400 Bad Request
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/repos/{repo_id}/import-v0"),
+        Some(json!({ "source_ref": "   " })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Dry run reports counts without importing
+    let (status, dry) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/repos/{repo_id}/import-v0"),
+        Some(json!({ "source_ref": "refs/heads/tuhdoo", "dry_run": true })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(dry["events_read"], 2);
+    assert_eq!(dry["tasks_imported"], 1);
+    assert_eq!(dry["notes_imported"], 1);
+    assert_eq!(dry["escalations_imported"], 0);
+    assert_eq!(dry["labels_imported"], 1);
+
+    let (status, before_tasks) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(before_tasks.as_array().unwrap().is_empty());
+
+    // Real import (dry_run defaults to false) writes to daemon store
+    let (status, imported) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/repos/{repo_id}/import-v0"),
+        Some(json!({ "source_ref": "refs/heads/tuhdoo" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imported["tasks_imported"], 1);
+
+    let (status, after_tasks) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tasks = after_tasks.as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "Legacy task");
+
+    // Explicit `source` path imports from a separate git repo
+    let dest_repo_dir = tmp.path().join("dest-repo");
+    init_git_repo(&dest_repo_dir);
+    let (status, dest_repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": dest_repo_dir.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let dest_id = dest_repo["id"].as_str().unwrap().to_string();
+
+    let (status, cross_import) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/repos/{dest_id}/import-v0"),
+        Some(json!({
+            "source": repo_dir.to_str().unwrap(),
+            "source_ref": "refs/heads/tuhdoo"
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cross_import["tasks_imported"], 1);
+}

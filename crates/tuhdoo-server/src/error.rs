@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use thiserror::Error;
+use tuhdoo_git::GitError;
 use tuhdoo_store::StoreError;
 
 #[derive(Debug, Error)]
@@ -31,7 +32,9 @@ impl IntoResponse for ApiError {
             | StoreError::TaskNotFound(_)
             | StoreError::EpicNotFound(_) => StatusCode::NOT_FOUND,
             StoreError::Conflict(_) => StatusCode::CONFLICT,
-            StoreError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            StoreError::InvalidInput(_) | StoreError::Git(GitError::NotAGitRepo(_)) => {
+                StatusCode::BAD_REQUEST
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(json!({ "error": self.0.to_string() }))).into_response()
