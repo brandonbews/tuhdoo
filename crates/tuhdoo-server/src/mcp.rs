@@ -770,10 +770,35 @@ fn tool_definitions() -> Value {
         "done",
         "cancelled"
     ]);
+    let read_only = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    let local_write = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+    });
+    let local_update = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    let repo_admin = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+    });
     json!([
         {
             "name": "list_tasks",
             "description": "List tasks filtered by repo, status, epic, priority, labels, full-text query, or active agents.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -809,6 +834,7 @@ fn tool_definitions() -> Value {
         {
             "name": "get_task",
             "description": "Fetch full details and chronological notes for a task by ULID or display ID (e.g. TUH-14).",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -821,6 +847,7 @@ fn tool_definitions() -> Value {
         {
             "name": "create_task",
             "description": "Create a new task in a repository (defaults to inbox status).",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "required": ["title"],
@@ -848,6 +875,7 @@ fn tool_definitions() -> Value {
         {
             "name": "update_task",
             "description": "Atomically update task fields with optional compare-and-set preconditions (expected_status, expected_active_agent).",
+            "annotations": local_update,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -875,6 +903,7 @@ fn tool_definitions() -> Value {
         {
             "name": "add_note",
             "description": "Append an immutable note (progress update, decision request, PR/commit link) to a task or epic.",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "required": ["id", "body"],
@@ -890,6 +919,7 @@ fn tool_definitions() -> Value {
         {
             "name": "list_epics",
             "description": "List epics with live task completion counts.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -900,6 +930,7 @@ fn tool_definitions() -> Value {
         {
             "name": "get_epic",
             "description": "Fetch full details for an epic (by ULID or title) including its Markdown spec/description, chronological decision notes, and child tasks.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -912,6 +943,7 @@ fn tool_definitions() -> Value {
         {
             "name": "upsert_epic",
             "description": "Create a new epic (omit id) or update an existing epic (pass id). Use description to hold the living Markdown spec/plan.",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -928,6 +960,7 @@ fn tool_definitions() -> Value {
         {
             "name": "manage_repo",
             "description": "List registered repos, attach a local git repo path, map/unmap a private ledger remote, or force sync refs/tuhdoo/data.",
+            "annotations": repo_admin,
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],

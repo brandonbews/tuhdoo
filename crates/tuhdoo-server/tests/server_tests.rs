@@ -1802,3 +1802,49 @@ async fn import_v0_rest_endpoint_and_not_a_git_repo_maps_to_400() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cross_import["tasks_imported"], 1);
 }
+
+#[tokio::test]
+async fn mcp_tools_list_includes_annotations() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    let (status, listed) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+
+    let expected: &[(&str, bool, bool, bool, bool)] = &[
+        ("list_tasks", true, false, true, false),
+        ("get_task", true, false, true, false),
+        ("create_task", false, false, false, false),
+        ("update_task", false, false, true, false),
+        ("add_note", false, false, false, false),
+        ("list_epics", true, false, true, false),
+        ("get_epic", true, false, true, false),
+        ("upsert_epic", false, false, false, false),
+        ("manage_repo", false, false, false, true),
+    ];
+
+    for (name, read_only, destructive, idempotent, open_world) in expected {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some(*name))
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        let ann = &tool["annotations"];
+        assert_eq!(ann["readOnlyHint"], *read_only, "{name} readOnlyHint");
+        assert_eq!(
+            ann["destructiveHint"], *destructive,
+            "{name} destructiveHint"
+        );
+        assert_eq!(ann["idempotentHint"], *idempotent, "{name} idempotentHint");
+        assert_eq!(ann["openWorldHint"], *open_world, "{name} openWorldHint");
+    }
+}
