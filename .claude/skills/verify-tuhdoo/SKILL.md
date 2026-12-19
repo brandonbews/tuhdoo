@@ -12,7 +12,7 @@ Tests, Clippy, formatting, and typechecks remain in `make check`. This skill pro
 ## Surfaces and side-by-side isolation
 
 - **Primary surface:** the single `tuhdoo` binary serving the daemon — embedded Web App (`/`), REST + SSE API (`/api/v1/*`), and Streamable HTTP MCP (`/mcp`) — plus the `tuhdoo` CLI (`add`, `repo`, `mcp`, `info`).
-- **Secondary surface:** `site/` (zero-JS Astro marketing and docs site). Not driven by `verify.sh`; verify separately with `npm --prefix site run lint && npm --prefix site run typecheck && npm --prefix site run build` and `npm --prefix site run preview` (stop with `ASTRO_TELEMETRY_DISABLED=1 npx --prefix site astro preview stop`). See `site/AGENTS.md`.
+- **Secondary surface:** `site/` (zero-JS Astro marketing and docs site). Not driven by `verify.sh`; verify separately with `npm --prefix site run lint && npm --prefix site run typecheck && npm --prefix site run build` and `npm --prefix site run preview` (stop with `npm --prefix site run preview -- stop`). See `site/AGENTS.md`.
 - **Browser UI limitation:** No headless browser driver is installed in this repository. This skill verifies the served Web App HTML, hashed JS/CSS assets, SPA fallback, REST/SSE API, and Host/Origin/Bearer auth guards. For visual layout or interactive React/keyboard checks (`C`, `/`, `J`/`K`, `Enter`, `Esc`), open `$TUHDOO_URL` in a real browser or use a browser tool.
 - **Side-by-side safety:** Multiple isolated `tuhdoo` daemons can run concurrently when each uses its own `TUHDOO_CONFIG_DIR`, `TUHDOO_DATA_DIR`, seed Git repository, and ephemeral `--bind 127.0.0.1:<port>`.
 - **Never touch shared user state:**

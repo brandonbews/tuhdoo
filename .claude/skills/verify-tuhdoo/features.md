@@ -376,6 +376,6 @@ git init --bare --quiet "$LEDGER_REMOTE"
 
 ## Other surfaces not mapped above
 
-- **Static docs site (`site/`):** Verify with `npm --prefix site run lint && npm --prefix site run typecheck && npm --prefix site run build` (enforces zero JavaScript in `site/dist/`). Preview locally with `npm --prefix site run preview` and stop with `ASTRO_TELEMETRY_DISABLED=1 npx --prefix site astro preview stop`.
+- **Static docs site (`site/`):** Verify with `npm --prefix site run lint && npm --prefix site run typecheck && npm --prefix site run build` (enforces zero JavaScript in `site/dist/`). Preview locally with `npm --prefix site run preview` and stop with `npm --prefix site run preview -- stop`.
 - **Legacy migration (`tuhdoo import-v0`):** Requires a repository seeded with a legacy `refs/heads/tuhdoo` event branch; not seeded by `verify.sh start`.
 - **OS background service (`tuhdoo service install/status/uninstall`):** Modifies real `launchd` / `systemd --user` state; never invoke during isolated verification.

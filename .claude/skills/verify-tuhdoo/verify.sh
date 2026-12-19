@@ -22,11 +22,11 @@ die() {
 }
 
 find_repo_root() {
-  if git rev-parse --show-toplevel >/dev/null 2>&1; then
-    git rev-parse --show-toplevel
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if git -C "$script_dir" rev-parse --show-toplevel >/dev/null 2>&1; then
+    git -C "$script_dir" rev-parse --show-toplevel
   else
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     (cd "$script_dir/../../.." && pwd)
   fi
 }
@@ -63,6 +63,24 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
     s.bind(("127.0.0.1", 0))
     print(s.getsockname()[1])
 PY
+}
+
+check_pid_identity() {
+  local pid="$1"
+  local expected_bin="$2"
+  local expected_port="$3"
+  local ps_args
+  if [[ -r "/proc/$pid/exe" ]]; then
+    local proc_exe
+    proc_exe="$(realpath_py "/proc/$pid/exe")"
+    [[ "$proc_exe" == "$expected_bin" ]] || return 1
+  elif ps_args="$(ps -p "$pid" -o args= 2>/dev/null)"; then
+    case "$ps_args" in
+      *"$expected_bin"*"127.0.0.1:${expected_port}"*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 stop_pid() {
@@ -204,7 +222,23 @@ cmd_start() {
 
   (
     umask 077
-    printf 'bind = "%s"\n' "$bind_addr" >"$config_dir/config.toml"
+    python3 - "$config_dir/config.toml" "$bind_addr" <<'PY'
+import os, re, sys
+cfg_path, bind_addr = sys.argv[1], sys.argv[2]
+bind_line = f'bind = "{bind_addr}"\n'
+if os.path.exists(cfg_path):
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    updated, count = re.subn(r'(?m)^bind\s*=.*$', bind_line.rstrip("\n"), text, count=1)
+    content = updated if count else (bind_line + text)
+else:
+    content = bind_line
+tmp_path = f"{cfg_path}.{os.getpid()}.tmp"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    f.write(content)
+os.chmod(tmp_path, 0o600)
+os.replace(tmp_path, cfg_path)
+PY
   )
 
   local bin_sha256
@@ -239,12 +273,13 @@ cmd_start() {
   local env_file="$run_dir/env.sh"
   (
     umask 077
-    python3 - "$env_file" "$run_dir" "$repo_root" "$bin_path" "$bin_sha256" "$port" "$url" "$pid" "$config_dir" "$data_dir" "$seed_repo" "$proof_dir" "$token" <<'PY'
-import shlex, sys
+    TUHDOO_VERIFY_TOKEN="$token" python3 - "$env_file" "$run_dir" "$repo_root" "$bin_path" "$bin_sha256" "$port" "$url" "$pid" "$config_dir" "$data_dir" "$seed_repo" "$proof_dir" <<'PY'
+import os, shlex, sys
 (
     env_file, run_dir, repo_root, bin_path, bin_sha256,
-    port, url, pid, config_dir, data_dir, seed_repo, proof_dir, token
+    port, url, pid, config_dir, data_dir, seed_repo, proof_dir
 ) = sys.argv[1:]
+token = os.environ.get("TUHDOO_VERIFY_TOKEN", "")
 pairs = [
     ("TUHDOO_VERIFY_RUN_DIR", run_dir),
     ("TUHDOO_VERIFY_REPO_ROOT", repo_root),
@@ -339,15 +374,8 @@ cmd_health() {
     die "binary changed since daemon start (rebuilt without restart); stop and restart"
   fi
 
-  if [[ -r "/proc/$pid/exe" ]]; then
-    local proc_exe
-    proc_exe="$(realpath_py "/proc/$pid/exe")"
-    [[ "$proc_exe" == "$TUHDOO_BIN" ]] || die "PID $pid executable ($proc_exe) != $TUHDOO_BIN"
-  elif ps_args="$(ps -p "$pid" -o args= 2>/dev/null)"; then
-    case "$ps_args" in
-      *"$TUHDOO_BIN"*"127.0.0.1:${TUHDOO_PORT}"*) ;;
-      *) die "PID $pid args ($ps_args) do not match this run's binary and port" ;;
-    esac
+  if ! check_pid_identity "$pid" "$TUHDOO_BIN" "$TUHDOO_PORT"; then
+    die "PID $pid does not match this run's binary ($TUHDOO_BIN) and port (127.0.0.1:${TUHDOO_PORT})"
   fi
 
   if [[ ! -f "$log_file" ]] || ! grep -Fq "Web UI:  http://127.0.0.1:${TUHDOO_PORT}" "$log_file"; then
@@ -357,10 +385,11 @@ cmd_health() {
   local expected_version
   expected_version="$("$TUHDOO_BIN" info | awk 'NR==1 { print $2 }')"
 
-  python3 - "$TUHDOO_URL" "$TUHDOO_VERIFY_REPO_ROOT" "$TUHDOO_VERIFY_RUN_DIR" "$SEED_REPO" "$expected_version" "$TUHDOO_PID" "$TUHDOO_BIN" "${TUHDOO_AUTH_TOKEN:-}" <<'PY'
+  python3 - "$TUHDOO_URL" "$TUHDOO_VERIFY_REPO_ROOT" "$TUHDOO_VERIFY_RUN_DIR" "$SEED_REPO" "$expected_version" "$TUHDOO_PID" "$TUHDOO_BIN" <<'PY'
 import json, os, re, sys, urllib.error, urllib.request
 
-url, repo_root, run_dir, seed_repo, expected_version, pid, bin_path, token = sys.argv[1:]
+url, repo_root, run_dir, seed_repo, expected_version, pid, bin_path = sys.argv[1:]
+token = os.environ.get("TUHDOO_AUTH_TOKEN", "")
 
 def fetch(path, auth=False):
     req = urllib.request.Request(url + path, method="GET")
@@ -452,6 +481,16 @@ cmd_stop() {
 
   local pid
   pid="$(cat "$pid_file")"
+  local env_file="$run_dir/env.sh"
+  if [[ -f "$env_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$env_file"
+    if kill -0 "$pid" 2>/dev/null && ! check_pid_identity "$pid" "$TUHDOO_BIN" "$TUHDOO_PORT"; then
+      rm -f "$pid_file"
+      echo "verify.sh: PID $pid does not match this run's daemon (likely reused); removed stale daemon.pid without signaling" >&2
+      return 0
+    fi
+  fi
   stop_pid "$pid"
   rm -f "$pid_file"
   echo "verify.sh: stopped PID $pid; proof kept at $run_dir/proof"
