@@ -785,7 +785,14 @@ mod tests {
     #[test]
     fn read_blobs_batch_early_missing_error_does_not_deadlock_on_large_input() {
         let tmp = TempDir::new().unwrap();
+        let null_dev = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let status = base_git_cmd()
+            .env("GIT_CONFIG_GLOBAL", null_dev)
+            .env("GIT_CONFIG_SYSTEM", null_dev)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_COUNT")
             .args(["init", "--bare", "--quiet", "--"])
             .arg(tmp.path())
             .status()
@@ -833,5 +840,8 @@ mod tests {
                 Some(&Some("ssh -o BatchMode=yes".to_string()))
             );
         }
+        assert!(!envs.contains_key("GIT_CONFIG_GLOBAL"));
+        assert!(!envs.contains_key("GIT_CONFIG_SYSTEM"));
+        assert!(!envs.contains_key("GIT_CONFIG_NOSYSTEM"));
     }
 }
