@@ -1802,3 +1802,529 @@ async fn import_v0_rest_endpoint_and_not_a_git_repo_maps_to_400() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cross_import["tasks_imported"], 1);
 }
+
+#[tokio::test]
+async fn mcp_tools_list_includes_annotations() {
+    let tmp = TempDir::new().unwrap();
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    let (status, listed) = send_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+
+    let expected: &[(&str, bool, bool, bool, bool)] = &[
+        ("list_tasks", true, false, true, false),
+        ("get_task", true, false, true, false),
+        ("create_task", false, false, false, false),
+        ("update_task", false, false, false, false),
+        ("add_note", false, false, false, false),
+        ("list_epics", true, false, true, false),
+        ("get_epic", true, false, true, false),
+        ("upsert_epic", false, false, false, false),
+        ("manage_repo", false, true, false, true),
+    ];
+
+    for (name, read_only, destructive, idempotent, open_world) in expected {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some(*name))
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        let ann = &tool["annotations"];
+        assert_eq!(ann["readOnlyHint"], *read_only, "{name} readOnlyHint");
+        assert_eq!(
+            ann["destructiveHint"], *destructive,
+            "{name} destructiveHint"
+        );
+        assert_eq!(ann["idempotentHint"], *idempotent, "{name} idempotentHint");
+        assert_eq!(ann["openWorldHint"], *open_world, "{name} openWorldHint");
+    }
+}
+
+#[tokio::test]
+async fn mcp_read_tools_do_not_attach_or_mutate_unregistered_repos() {
+    let tmp = TempDir::new().unwrap();
+
+    // Seed a bare remote with refs/tuhdoo/data so any unintended fetch is observable.
+    let origin = tmp.path().join("remote-origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["init", "--bare", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let seed_clone = tmp.path().join("seed-clone");
+    init_git_repo(&seed_clone);
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&seed_clone)
+            .args(["remote", "add", "origin", origin.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&seed_clone)
+            .args(["push", "--quiet", "-u", "origin", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let seed_store =
+        Store::open_offline(StorePaths::in_dir(&tmp.path().join("seed-state"))).unwrap();
+    let seed_repo_id = seed_store
+        .resolve_repo_id(seed_clone.to_str().unwrap())
+        .unwrap();
+    seed_store
+        .create_task(
+            &seed_repo_id,
+            tuhdoo_store::CreateTaskInput {
+                title: "Remote-only task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    seed_store.sync_repo(&seed_repo_id).await.unwrap();
+
+    // Fresh local clone of origin — NOT registered in the server store and has no local refs/tuhdoo/data.
+    let unregistered_clone = tmp.path().join("unregistered-clone");
+    assert!(
+        Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                origin.to_str().unwrap(),
+                unregistered_clone.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // One registered local repo + linked worktree to verify read-only lookup works on registered paths.
+    let registered_repo = tmp.path().join("registered-repo");
+    init_git_repo(&registered_repo);
+    let registered_wt = tmp.path().join("registered-wt");
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&registered_repo)
+            .args([
+                "worktree",
+                "add",
+                "--quiet",
+                registered_wt.to_str().unwrap(),
+                "-b",
+                "wt-branch",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let store = Store::open_offline(paths.clone()).unwrap();
+    let reg_id = store
+        .resolve_repo_id(registered_repo.to_str().unwrap())
+        .unwrap();
+    let reg_task = store
+        .create_task(
+            &reg_id,
+            tuhdoo_store::CreateTaskInput {
+                title: "Registered task".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reg_epic = store
+        .upsert_epic(
+            &reg_id,
+            tuhdoo_store::UpsertEpicInput {
+                title: Some("Registered epic".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let app = build_router(store.clone());
+
+    let config_before = std::fs::read_to_string(&paths.config_path).unwrap();
+    #[cfg(unix)]
+    let config_ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&paths.config_path).unwrap().ino()
+    };
+
+    let unreg_path = unregistered_clone.to_str().unwrap();
+    let remote_url = format!("file://{}", origin.display());
+
+    // 1. Explicit unregistered local git repo and remote URL must be rejected by all 4 read tools.
+    for target in [unreg_path, remote_url.as_str()] {
+        for (tool, args) in [
+            ("list_tasks", json!({ "repo": target })),
+            (
+                "get_task",
+                json!({ "repo": target, "id": reg_task.task.display_id }),
+            ),
+            ("list_epics", json!({ "repo": target })),
+            ("get_epic", json!({ "repo": target, "id": reg_epic.id })),
+        ] {
+            let (status, resp) = send_mcp_with_header(
+                &app,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "{tool} should reject unregistered repo {target}: {resp}"
+            );
+        }
+    }
+
+    // 2. Soft X-Tuhdoo-Repo header pointing to unregistered local repo or remote URL must NOT register,
+    //    and must fall back cleanly to registered repos.
+    let encoded_unreg = percent_encode_path(unreg_path);
+    let encoded_remote = percent_encode_path(&remote_url);
+    for header_val in [encoded_unreg.as_str(), encoded_remote.as_str()] {
+        let (_, list_tasks_resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "list_tasks", "arguments": {} }
+            }),
+            Some(header_val),
+        )
+        .await;
+        assert_eq!(list_tasks_resp["result"]["isError"], false);
+        let payload: Value = serde_json::from_str(
+            list_tasks_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["tasks"].as_array().unwrap().len(), 1);
+
+        let (_, get_task_resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "get_task", "arguments": { "id": reg_task.task.display_id } }
+            }),
+            Some(header_val),
+        )
+        .await;
+        assert_eq!(get_task_resp["result"]["isError"], false);
+
+        let (_, list_epics_resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "list_epics", "arguments": {} }
+            }),
+            Some(header_val),
+        )
+        .await;
+        assert_eq!(list_epics_resp["result"]["isError"], false);
+
+        let (_, get_epic_resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "get_epic", "arguments": { "id": reg_epic.id } }
+            }),
+            Some(header_val),
+        )
+        .await;
+        assert_eq!(get_epic_resp["result"]["isError"], false);
+    }
+
+    // 3. Linked worktree path of an already-registered repo resolves cleanly in all 4 read tools.
+    let wt_path = registered_wt.to_str().unwrap();
+    for (tool, args) in [
+        ("list_tasks", json!({ "repo": wt_path })),
+        (
+            "get_task",
+            json!({ "repo": wt_path, "id": reg_task.task.display_id }),
+        ),
+        ("list_epics", json!({ "repo": wt_path })),
+        ("get_epic", json!({ "repo": wt_path, "id": reg_epic.id })),
+    ] {
+        let (_, resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "{tool} should resolve registered worktree: {resp}"
+        );
+    }
+
+    // Verify zero side effects: config untouched, only registered_repo tracked, no mirrors, no fetch.
+    assert_eq!(store.list_repos().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&paths.config_path).unwrap(),
+        config_before
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(&paths.config_path).unwrap().ino(),
+            config_ino_before,
+            "read tools must not rewrite config.toml"
+        );
+    }
+    assert!(
+        !paths.mirrors_dir.exists(),
+        "read tools must not create bare mirrors"
+    );
+    let ref_check = Command::new("git")
+        .arg("-C")
+        .arg(&unregistered_clone)
+        .args(["show-ref", "--verify", "--quiet", "refs/tuhdoo/data"])
+        .status()
+        .unwrap();
+    assert!(
+        !ref_check.success(),
+        "read tools must not fetch refs/tuhdoo/data into unregistered local clones"
+    );
+}
+
+#[tokio::test]
+async fn mcp_local_write_tools_reject_unregistered_remote_urls() {
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("write-remote-origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args(["init", "--bare", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let remote_url = format!("file://{}", origin.display());
+
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let store = Store::open_offline(paths.clone()).unwrap();
+    let app = build_router(store.clone());
+
+    let config_before = std::fs::read_to_string(&paths.config_path).unwrap();
+    #[cfg(unix)]
+    let config_ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&paths.config_path).unwrap().ino()
+    };
+
+    // Explicit unregistered remote URL rejected by all 4 non-manage_repo write tools.
+    for (tool, args) in [
+        (
+            "create_task",
+            json!({ "repo": remote_url, "title": "Should fail" }),
+        ),
+        (
+            "update_task",
+            json!({ "repo": remote_url, "id": "WRI-1", "status": "ready" }),
+        ),
+        (
+            "add_note",
+            json!({ "repo": remote_url, "id": "WRI-1", "body": "Should fail" }),
+        ),
+        (
+            "upsert_epic",
+            json!({ "repo": remote_url, "title": "Should fail" }),
+        ),
+    ] {
+        let (status, resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "{tool} must reject unregistered remote URL: {resp}"
+        );
+    }
+
+    // Soft X-Tuhdoo-Repo header with unregistered remote URL also must not attach or create mirrors.
+    let encoded_remote = percent_encode_path(&remote_url);
+    for (tool, args) in [
+        ("create_task", json!({ "title": "Header remote fail" })),
+        ("upsert_epic", json!({ "title": "Header remote epic" })),
+    ] {
+        let (_, resp) = send_mcp_with_header(
+            &app,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            }),
+            Some(&encoded_remote),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], true);
+    }
+
+    assert!(store.list_repos().unwrap().is_empty());
+    assert!(
+        !paths.mirrors_dir.exists(),
+        "local write tools must not create bare mirrors for unregistered remote URLs"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&paths.config_path).unwrap(),
+        config_before
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(&paths.config_path).unwrap().ino(),
+            config_ino_before
+        );
+    }
+
+    // After explicit manage_repo(action="attach"), the same remote URL works across write and read tools.
+    let (_, attached) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "manage_repo",
+                "arguments": { "action": "attach", "repo": remote_url }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(attached["result"]["isError"], false);
+
+    let (_, created) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "create_task",
+                "arguments": { "repo": remote_url, "title": "Task on attached remote" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(created["result"]["isError"], false);
+    let task_payload: Value =
+        serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let display_id = task_payload["display_id"].as_str().unwrap();
+
+    let (_, updated) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "update_task",
+                "arguments": { "repo": remote_url, "id": display_id, "status": "ready" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(updated["result"]["isError"], false);
+
+    let (_, noted) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "add_note",
+                "arguments": { "repo": remote_url, "id": display_id, "body": "Attached note" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(noted["result"]["isError"], false);
+
+    let (_, epic) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "upsert_epic",
+                "arguments": { "repo": remote_url, "title": "Remote epic" }
+            }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(epic["result"]["isError"], false);
+
+    let (_, listed) = send_mcp_with_header(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "list_tasks", "arguments": { "repo": remote_url } }
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(listed["result"]["isError"], false);
+    let listed_payload: Value =
+        serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed_payload["tasks"].as_array().unwrap().len(), 1);
+}

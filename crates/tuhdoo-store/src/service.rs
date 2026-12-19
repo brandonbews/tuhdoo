@@ -102,6 +102,13 @@ pub struct UpsertEpicInput {
     pub color: Option<Option<String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepoResolveMode {
+    RegisteredOnly,
+    LocalAutoAttach,
+    AutoAttachAny,
+}
+
 struct LoadedRepo {
     git_repo: GitRepo,
     head_oid: Option<String>,
@@ -468,9 +475,29 @@ impl Store {
         Ok(report)
     }
 
+    /// Look up an already-registered repo by id, name, remote URL, or local/worktree path
+    /// without mutating `config.toml`, creating bare mirrors, or fetching from remotes.
+    pub fn find_repo_id(&self, repo_arg: &str) -> Result<String, StoreError> {
+        self.resolve_repo_id_with_mode(repo_arg, RepoResolveMode::RegisteredOnly)
+    }
+
+    /// Resolve a repo identifier (id, name, already-registered remote URL, or local path),
+    /// auto-attaching valid local git paths on first touch while rejecting unregistered remote URLs.
+    pub fn resolve_local_repo_id(&self, repo_arg: &str) -> Result<String, StoreError> {
+        self.resolve_repo_id_with_mode(repo_arg, RepoResolveMode::LocalAutoAttach)
+    }
+
     /// Resolve a repo identifier (id, name, remote URL, or filesystem path),
     /// auto-attaching valid local git paths or remote URLs on first touch.
     pub fn resolve_repo_id(&self, repo_arg: &str) -> Result<String, StoreError> {
+        self.resolve_repo_id_with_mode(repo_arg, RepoResolveMode::AutoAttachAny)
+    }
+
+    fn resolve_repo_id_with_mode(
+        &self,
+        repo_arg: &str,
+        mode: RepoResolveMode,
+    ) -> Result<String, StoreError> {
         let trimmed = repo_arg.trim();
         if trimmed.is_empty() {
             return Err(StoreError::InvalidInput(
@@ -484,8 +511,18 @@ impl Store {
             }
         }
         if is_remote_url(trimmed) {
-            let view = self.ensure_repo_by_remote(trimmed)?;
-            return Ok(view.id);
+            return match mode {
+                RepoResolveMode::AutoAttachAny => {
+                    let view = self.ensure_repo_by_remote(trimmed)?;
+                    Ok(view.id)
+                }
+                RepoResolveMode::LocalAutoAttach => Err(StoreError::RepoNotFound(format!(
+                    "{trimmed} (remote repositories must be attached explicitly)"
+                ))),
+                RepoResolveMode::RegisteredOnly => {
+                    Err(StoreError::RepoNotFound(trimmed.to_string()))
+                }
+            };
         }
         let path = Path::new(trimmed);
         if path.exists() {
@@ -494,21 +531,35 @@ impl Store {
             } else {
                 path
             };
-            let git_repo = GitRepo::discover(dir)?;
-            {
-                let g = self.inner.lock().unwrap();
-                if let Some(found) = g.config.find_repo_by_local_path(git_repo.path())
-                    && g.loaded.contains_key(&found.id)
-                {
-                    return Ok(found.id.clone());
+            match mode {
+                RepoResolveMode::RegisteredOnly => {
+                    if let Ok(git_repo) = GitRepo::discover(dir) {
+                        let g = self.inner.lock().unwrap();
+                        return g
+                            .config
+                            .find_repo_by_local_path(git_repo.path())
+                            .map(|found| found.id.clone())
+                            .ok_or_else(|| StoreError::RepoNotFound(trimmed.to_string()));
+                    }
+                }
+                RepoResolveMode::LocalAutoAttach | RepoResolveMode::AutoAttachAny => {
+                    let git_repo = GitRepo::discover(dir)?;
+                    {
+                        let g = self.inner.lock().unwrap();
+                        if let Some(found) = g.config.find_repo_by_local_path(git_repo.path())
+                            && g.loaded.contains_key(&found.id)
+                        {
+                            return Ok(found.id.clone());
+                        }
+                    }
+                    let view = self.ensure_discovered_repo(git_repo)?;
+                    return Ok(view.id);
                 }
             }
-            let view = self.ensure_discovered_repo(git_repo)?;
-            return Ok(view.id);
         }
         {
             let g = self.inner.lock().unwrap();
-            if let Some(found) = g.config.find_repo(trimmed) {
+            if let Some(found) = g.config.find_repo_by_path_prefix(path) {
                 return Ok(found.id.clone());
             }
         }

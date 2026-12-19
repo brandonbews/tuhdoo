@@ -1980,3 +1980,85 @@ fn epic_color_validation_and_deleted_epic_join_filter() {
     assert_eq!(detail.task.epic_title, None);
     assert_eq!(detail.task.epic_color, None);
 }
+
+#[test]
+fn find_repo_id_and_resolve_local_repo_id_respect_boundaries() {
+    let tmp = TempDir::new().unwrap();
+    let parent_repo = tmp.path().join("parent-ro");
+    init_git_repo(&parent_repo);
+    let nested_unreg = parent_repo.join("vendor").join("nested-unreg");
+    init_git_repo(&nested_unreg);
+    let worktree_dir = tmp.path().join("parent-ro-wt");
+    run_git(
+        &parent_repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            worktree_dir.to_str().unwrap(),
+            "-b",
+            "ro-wt",
+        ],
+    );
+    let bare = tmp.path().join("bare-ro.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git(&bare, &["init", "--bare", "--quiet"]);
+    let remote_url = format!("file://{}", bare.display());
+
+    let paths = StorePaths::in_dir(&tmp.path().join("state"));
+    let store = Store::open_offline(paths.clone()).unwrap();
+
+    // Unregistered local repo and remote URL are rejected by find_repo_id without writing config or mirrors.
+    assert!(matches!(
+        store.find_repo_id(parent_repo.to_str().unwrap()),
+        Err(StoreError::RepoNotFound(_))
+    ));
+    assert!(matches!(
+        store.find_repo_id(&remote_url),
+        Err(StoreError::RepoNotFound(_))
+    ));
+    assert!(matches!(
+        store.resolve_local_repo_id(&remote_url),
+        Err(StoreError::RepoNotFound(_))
+    ));
+    assert!(store.list_repos().unwrap().is_empty());
+    assert!(!paths.mirrors_dir.exists());
+
+    // Local auto-attach registers parent_repo.
+    let parent_id = store
+        .resolve_local_repo_id(parent_repo.to_str().unwrap())
+        .unwrap();
+    assert_eq!(parent_id, "parent-ro");
+
+    // find_repo_id resolves slug, root, subdir, and linked worktree.
+    let subdir = parent_repo.join("src");
+    std::fs::create_dir_all(&subdir).unwrap();
+    assert_eq!(store.find_repo_id(&parent_id).unwrap(), parent_id);
+    assert_eq!(
+        store.find_repo_id(parent_repo.to_str().unwrap()).unwrap(),
+        parent_id
+    );
+    assert_eq!(
+        store.find_repo_id(subdir.to_str().unwrap()).unwrap(),
+        parent_id
+    );
+    assert_eq!(
+        store.find_repo_id(worktree_dir.to_str().unwrap()).unwrap(),
+        parent_id
+    );
+
+    // Unregistered nested git repo inside parent_repo must NOT match parent_repo in find_repo_id.
+    assert!(matches!(
+        store.find_repo_id(nested_unreg.to_str().unwrap()),
+        Err(StoreError::RepoNotFound(_))
+    ));
+    assert_eq!(store.list_repos().unwrap().len(), 1);
+
+    // Once remote is explicitly attached, both find_repo_id and resolve_local_repo_id resolve it.
+    let remote_view = store.ensure_repo_by_remote(&remote_url).unwrap();
+    assert_eq!(store.find_repo_id(&remote_url).unwrap(), remote_view.id);
+    assert_eq!(
+        store.resolve_local_repo_id(&remote_url).unwrap(),
+        remote_view.id
+    );
+}

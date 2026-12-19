@@ -223,7 +223,12 @@ impl DaemonConfig {
                 return self.find_repo_by_local_path(git_repo.path());
             }
         }
-        let canon = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        self.find_repo_by_path_prefix(p)
+    }
+
+    /// Find an already-registered repo whose canonical root is a prefix of `path`.
+    pub fn find_repo_by_path_prefix(&self, path: &Path) -> Option<&RepoEntry> {
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.repos
             .iter()
             .filter_map(|r| {

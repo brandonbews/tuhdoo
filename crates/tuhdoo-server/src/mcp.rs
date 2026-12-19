@@ -16,8 +16,8 @@ use tuhdoo_store::{
 const SUPPORTED_PROTOCOL: &str = "2025-03-26";
 const SERVER_INSTRUCTIONS: &str = "\
 tuhdoo is a local-first task tracker backed by a hidden Git ref (refs/tuhdoo/data) — no UI or floating repo markdown files required. \
-Pass `repo` (any local repository path, worktree path, or registered slug); unknown local git repos auto-attach and fetch existing remote tasks on first touch. \
-Use `manage_repo` to list repos (including each repo's label catalog), attach explicitly, map a private ledger remote, or sync. \
+Pass `repo` (a registered slug, local repository path, or worktree path): read tools (`list_tasks`, `get_task`, `list_epics`, `get_epic`) only query already-registered repos without mutating config or fetching, local write tools auto-attach unregistered local git repos on first write, and remote Git URLs must be attached explicitly via `manage_repo(action=\"attach\")`. \
+Use `manage_repo` to list repos (including each repo's label catalog), attach local paths or remote URLs explicitly, map/unmap a private ledger remote, or sync. \
 Use Epics (`upsert_epic`, `get_epic`, `add_note`) to store living Markdown project specs and decision logs, and Tasks (`list_tasks` with optional `label`/`exclude_label`, `create_task` with optional `blocked_by` and `labels`, `update_task` with atomic CAS `expected_status`, `add_note`) to coordinate execution.";
 
 #[derive(Debug, Clone, Copy)]
@@ -283,11 +283,29 @@ fn parse_priority_value(value: &Value) -> Result<Priority, StoreError> {
         .ok_or_else(|| StoreError::InvalidInput(format!("invalid priority: {v}")))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpRepoAccess {
+    ReadOnly,
+    LocalWrite,
+    Admin,
+}
+
+impl McpRepoAccess {
+    fn resolve(self, store: &Store, raw: &str) -> Result<String, StoreError> {
+        match self {
+            Self::ReadOnly => store.find_repo_id(raw),
+            Self::LocalWrite => store.resolve_local_repo_id(raw),
+            Self::Admin => store.resolve_repo_id(raw),
+        }
+    }
+}
+
 fn resolve_optional_mcp_repo(
     store: &Store,
     args: &Value,
     header_repo: Option<&str>,
     allow_all: bool,
+    access: McpRepoAccess,
 ) -> Result<Option<String>, StoreError> {
     if let Some(r) = args
         .get("repo")
@@ -298,10 +316,10 @@ fn resolve_optional_mcp_repo(
         if allow_all && r.eq_ignore_ascii_case("all") {
             return Ok(None);
         }
-        return store.resolve_repo_id(r).map(Some);
+        return access.resolve(store, r).map(Some);
     }
     if let Some(r) = header_repo {
-        return Ok(store.resolve_repo_id(r).ok());
+        return Ok(access.resolve(store, r).ok());
     }
     Ok(None)
 }
@@ -310,6 +328,7 @@ fn resolve_mcp_repo(
     store: &Store,
     args: &Value,
     header_repo: Option<&str>,
+    access: McpRepoAccess,
 ) -> Result<String, StoreError> {
     if let Some(r) = args
         .get("repo")
@@ -317,10 +336,10 @@ fn resolve_mcp_repo(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return store.resolve_repo_id(r);
+        return access.resolve(store, r);
     }
     if let Some(r) = header_repo
-        && let Ok(id) = store.resolve_repo_id(r)
+        && let Ok(id) = access.resolve(store, r)
     {
         return Ok(id);
     }
@@ -344,9 +363,15 @@ async fn dispatch_tool(
     {
         let store_resolve = store.clone();
         let header_owned = header_repo.map(ToOwned::to_owned);
-        let repo =
-            run_blocking(move || resolve_mcp_repo(&store_resolve, &args, header_owned.as_deref()))
-                .await?;
+        let repo = run_blocking(move || {
+            resolve_mcp_repo(
+                &store_resolve,
+                &args,
+                header_owned.as_deref(),
+                McpRepoAccess::Admin,
+            )
+        })
+        .await?;
         let outcome = store.sync_repo(&repo).await?;
         return Ok(json!({
             "ok": true,
@@ -369,7 +394,13 @@ fn dispatch_tool_sync(
 ) -> Result<Value, StoreError> {
     match tool {
         McpTool::ListTasks => {
-            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, true)?;
+            let repo_id = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                true,
+                McpRepoAccess::ReadOnly,
+            )?;
 
             let statuses = match args.get("status") {
                 Some(Value::String(s)) => {
@@ -428,7 +459,13 @@ fn dispatch_tool_sync(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
+            let repo_id = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                false,
+                McpRepoAccess::ReadOnly,
+            )?;
             let detail = store
                 .get_task(repo_id.as_deref(), id)?
                 .ok_or_else(|| StoreError::TaskNotFound(id.to_string()))?;
@@ -436,7 +473,7 @@ fn dispatch_tool_sync(
         }
 
         McpTool::CreateTask => {
-            let repo_id = resolve_mcp_repo(store, &args, header_repo)?;
+            let repo_id = resolve_mcp_repo(store, &args, header_repo, McpRepoAccess::LocalWrite)?;
             let title = args
                 .get("title")
                 .and_then(Value::as_str)
@@ -492,7 +529,13 @@ fn dispatch_tool_sync(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_opt = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
+            let repo_opt = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                false,
+                McpRepoAccess::LocalWrite,
+            )?;
 
             let status = args
                 .get("status")
@@ -637,13 +680,25 @@ fn dispatch_tool_sync(
                 .get("is_agent")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let repo_opt = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
+            let repo_opt = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                false,
+                McpRepoAccess::LocalWrite,
+            )?;
             let note = store.add_note(repo_opt.as_deref(), id, actor, is_agent, body)?;
             Ok(serde_json::to_value(note)?)
         }
 
         McpTool::ListEpics => {
-            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, true)?;
+            let repo_id = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                true,
+                McpRepoAccess::ReadOnly,
+            )?;
             let epics = store.list_epics(repo_id.as_deref())?;
             Ok(json!({ "epics": epics }))
         }
@@ -653,7 +708,13 @@ fn dispatch_tool_sync(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| StoreError::InvalidInput("`id` is required".into()))?;
-            let repo_id = resolve_optional_mcp_repo(store, &args, header_repo, false)?;
+            let repo_id = resolve_optional_mcp_repo(
+                store,
+                &args,
+                header_repo,
+                false,
+                McpRepoAccess::ReadOnly,
+            )?;
             let detail = store
                 .get_epic(repo_id.as_deref(), id)?
                 .ok_or_else(|| StoreError::EpicNotFound(id.to_string()))?;
@@ -684,7 +745,7 @@ fn dispatch_tool_sync(
                     Ok(serde_json::to_value(view)?)
                 }
                 "map_ledger" => {
-                    let repo = resolve_mcp_repo(store, &args, header_repo)?;
+                    let repo = resolve_mcp_repo(store, &args, header_repo, McpRepoAccess::Admin)?;
                     let ledger = args
                         .get("ledger_remote")
                         .and_then(Value::as_str)
@@ -699,7 +760,7 @@ fn dispatch_tool_sync(
                     Ok(serde_json::to_value(view)?)
                 }
                 "unmap_ledger" => {
-                    let repo = resolve_mcp_repo(store, &args, header_repo)?;
+                    let repo = resolve_mcp_repo(store, &args, header_repo, McpRepoAccess::Admin)?;
                     let view = store.set_ledger_mapping(&repo, None)?;
                     Ok(serde_json::to_value(view)?)
                 }
@@ -710,7 +771,7 @@ fn dispatch_tool_sync(
         }
 
         McpTool::UpsertEpic => {
-            let repo_id = resolve_mcp_repo(store, &args, header_repo)?;
+            let repo_id = resolve_mcp_repo(store, &args, header_repo, McpRepoAccess::LocalWrite)?;
             let status = match args.get("status").and_then(Value::as_str) {
                 None => None,
                 Some("planned") => Some(EpicStatus::Planned),
@@ -770,10 +831,29 @@ fn tool_definitions() -> Value {
         "done",
         "cancelled"
     ]);
+    let read_only = json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+    });
+    let local_write = json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+    });
+    let repo_admin = json!({
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+    });
     json!([
         {
             "name": "list_tasks",
             "description": "List tasks filtered by repo, status, epic, priority, labels, full-text query, or active agents.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -809,6 +889,7 @@ fn tool_definitions() -> Value {
         {
             "name": "get_task",
             "description": "Fetch full details and chronological notes for a task by ULID or display ID (e.g. TUH-14).",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -821,6 +902,7 @@ fn tool_definitions() -> Value {
         {
             "name": "create_task",
             "description": "Create a new task in a repository (defaults to inbox status).",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "required": ["title"],
@@ -848,6 +930,7 @@ fn tool_definitions() -> Value {
         {
             "name": "update_task",
             "description": "Atomically update task fields with optional compare-and-set preconditions (expected_status, expected_active_agent).",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -875,6 +958,7 @@ fn tool_definitions() -> Value {
         {
             "name": "add_note",
             "description": "Append an immutable note (progress update, decision request, PR/commit link) to a task or epic.",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "required": ["id", "body"],
@@ -890,6 +974,7 @@ fn tool_definitions() -> Value {
         {
             "name": "list_epics",
             "description": "List epics with live task completion counts.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -900,6 +985,7 @@ fn tool_definitions() -> Value {
         {
             "name": "get_epic",
             "description": "Fetch full details for an epic (by ULID or title) including its Markdown spec/description, chronological decision notes, and child tasks.",
+            "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -912,6 +998,7 @@ fn tool_definitions() -> Value {
         {
             "name": "upsert_epic",
             "description": "Create a new epic (omit id) or update an existing epic (pass id). Use description to hold the living Markdown spec/plan.",
+            "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -927,7 +1014,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "manage_repo",
-            "description": "List registered repos, attach a local git repo path, map/unmap a private ledger remote, or force sync refs/tuhdoo/data.",
+            "description": "List registered repos, attach a local git repo path or remote URL, map/unmap a private ledger remote, or force sync refs/tuhdoo/data.",
+            "annotations": repo_admin,
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -936,7 +1024,7 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["list", "attach", "map_ledger", "unmap_ledger", "sync"]
                     },
-                    "repo": { "type": "string", "description": "Repository path or registered slug." },
+                    "repo": { "type": "string", "description": "Repository path, remote URL, or registered slug." },
                     "ledger_remote": { "type": "string", "description": "Private Git remote URL for map_ledger." }
                 }
             }
