@@ -36,7 +36,7 @@ pnpm --dir web install
 Build this checkout (`web/dist/` + `tuhdoo` binary), create a temporary run directory under `/tmp/verify-tuhdoo-*` (with isolated `config/`, `data/`, `seed-repo/`, and `proof/`), pre-write `config.toml` with the chosen ephemeral port, start the daemon from `seed-repo`, and wait until `/api/v1/health`, `/`, and `/api/v1/repos` are ready:
 
 ```sh
-RUN_INFO="$(.claude/skills/verify-tuhdoo/verify.sh start)"
+RUN_INFO="$(.agents/skills/verify-tuhdoo/verify.sh start)"
 printf '%s\n' "$RUN_INFO"
 RUN_DIR="$(printf '%s\n' "$RUN_INFO" | awk -F= '$1=="RUN_DIR"{print $2}')"
 source "$RUN_DIR/env.sh"
@@ -45,7 +45,7 @@ source "$RUN_DIR/env.sh"
 Options for `verify.sh start`:
 - `--release`: build and run `target/release/tuhdoo` (with `rust-embed` assets compiled into the binary; debug builds read `web/dist/` from this checkout on disk).
 - `--no-build`: skip rebuilding if `web/dist/` and the binary are already up to date.
-- `TUHDOO_VERIFY_TOKEN=<secret> .claude/skills/verify-tuhdoo/verify.sh start`: start with Bearer token auth enabled (passed via `TUHDOO_AUTH_TOKEN` env var so the secret does not appear in `ps`).
+- `TUHDOO_VERIFY_TOKEN=<secret> .agents/skills/verify-tuhdoo/verify.sh start`: start with Bearer token auth enabled (passed via `TUHDOO_AUTH_TOKEN` env var so the secret does not appear in `ps`).
 - `--run-dir <dir>`: use a specific directory outside this git checkout.
 
 Sourcing `"$RUN_DIR/env.sh"` exports `TUHDOO_VERIFY_RUN_DIR`, `TUHDOO_BIN`, `TUHDOO_URL`, `TUHDOO_PORT`, `TUHDOO_PID`, `TUHDOO_CONFIG_DIR`, `TUHDOO_DATA_DIR`, `SEED_REPO`, and `PROOF_DIR`.
@@ -55,7 +55,7 @@ Sourcing `"$RUN_DIR/env.sh"` exports `TUHDOO_VERIFY_RUN_DIR`, `TUHDOO_BIN`, `TUH
 Run this immediately after starting, and again whenever anything looks off. Never drive a daemon this run did not start.
 
 ```sh
-.claude/skills/verify-tuhdoo/verify.sh health "$RUN_DIR" | tee "$PROOF_DIR/health.txt"
+.agents/skills/verify-tuhdoo/verify.sh health "$RUN_DIR" | tee "$PROOF_DIR/health.txt"
 ```
 
 This read-only check proves all three conditions:
@@ -80,7 +80,7 @@ Always pass `--url "$TUHDOO_URL"` and `--repo "$SEED_REPO"` on CLI commands (`tu
 Stop **only** the daemon PID recorded in `"$RUN_DIR/daemon.pid"` (also stop any background SSE `curl` process you started during driving):
 
 ```sh
-.claude/skills/verify-tuhdoo/verify.sh stop "$RUN_DIR"
+.agents/skills/verify-tuhdoo/verify.sh stop "$RUN_DIR"
 ```
 
 Verify the proof is still intact and this checkout is clean:
