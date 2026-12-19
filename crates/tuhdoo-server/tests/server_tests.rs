@@ -9,25 +9,39 @@ use tower::ServiceExt;
 use tuhdoo_server::build_router;
 use tuhdoo_store::{DaemonConfig, Store, StorePaths};
 
+fn git_cmd() -> Command {
+    let null_dev = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "init.defaultBranch=main"])
+        .env("GIT_CONFIG_GLOBAL", null_dev)
+        .env("GIT_CONFIG_SYSTEM", null_dev)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env("GIT_AUTHOR_NAME", "tester")
+        .env("GIT_AUTHOR_EMAIL", "tester@local")
+        .env("GIT_COMMITTER_NAME", "tester")
+        .env("GIT_COMMITTER_EMAIL", "tester@local");
+    cmd
+}
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let out = git_cmd().arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn init_git_repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    let run = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "tester")
-            .env("GIT_AUTHOR_EMAIL", "tester@local")
-            .env("GIT_COMMITTER_NAME", "tester")
-            .env("GIT_COMMITTER_EMAIL", "tester@local")
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-    };
-    run(&["init", "-b", "main", "--quiet"]);
+    run_git(dir, &["init", "-b", "main", "--quiet"]);
     std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
-    run(&["add", "README.md"]);
-    run(&["commit", "-m", "init", "--quiet"]);
+    run_git(dir, &["add", "README.md"]);
+    run_git(dir, &["commit", "-m", "init", "--quiet"]);
 }
 
 async fn send_json(
@@ -486,15 +500,7 @@ async fn runtime_auth_token_override_and_remote_attach_in_hosted_mode() {
     let tmp = TempDir::new().unwrap();
     let origin = tmp.path().join("hosted-api-origin.git");
     std::fs::create_dir_all(&origin).unwrap();
-    assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(&origin)
-            .args(["init", "--bare", "--quiet"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    run_git(&origin, &["init", "--bare", "--quiet"]);
 
     let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
     store.set_runtime_auth_token(Some("hosted-secret".into()));
@@ -1632,19 +1638,7 @@ async fn import_v0_rest_endpoint_and_not_a_git_repo_maps_to_400() {
     init_git_repo(&repo_dir);
 
     // Populate a legacy v0 `tuhdoo` orphan branch
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&repo_dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "tester")
-            .env("GIT_AUTHOR_EMAIL", "tester@local")
-            .env("GIT_COMMITTER_NAME", "tester")
-            .env("GIT_COMMITTER_EMAIL", "tester@local")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{:?}", out);
-    };
+    let git = |args: &[&str]| run_git(&repo_dir, args);
     git(&["checkout", "--orphan", "tuhdoo", "--quiet"]);
     git(&["rm", "-rf", "--quiet", "."]);
     let ev_dir = repo_dir.join("events/2026/01/01");

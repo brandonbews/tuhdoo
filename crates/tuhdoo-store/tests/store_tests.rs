@@ -12,17 +12,25 @@ use tuhdoo_store::{
     UpdateTaskInput, UpsertEpicInput,
 };
 
-fn run_git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+fn git_cmd() -> Command {
+    let null_dev = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "init.defaultBranch=main"])
+        .env("GIT_CONFIG_GLOBAL", null_dev)
+        .env("GIT_CONFIG_SYSTEM", null_dev)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
         .env("GIT_AUTHOR_NAME", "tester")
         .env("GIT_AUTHOR_EMAIL", "tester@local")
         .env("GIT_COMMITTER_NAME", "tester")
-        .env("GIT_COMMITTER_EMAIL", "tester@local")
-        .output()
-        .unwrap();
+        .env("GIT_COMMITTER_EMAIL", "tester@local");
+    cmd
+}
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let out = git_cmd().arg("-C").arg(dir).args(args).output().unwrap();
     assert!(
         out.status.success(),
         "git {:?} failed: {}",
@@ -200,13 +208,7 @@ async fn daemon_level_private_ledger_mapping_keeps_public_repo_clean() {
 
     let private_remote = tmp.path().join("private-ledger.git");
     std::fs::create_dir_all(&private_remote).unwrap();
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&private_remote)
-        .args(["init", "--bare", "--quiet"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
+    run_git(&private_remote, &["init", "--bare", "--quiet"]);
 
     let paths = StorePaths::in_dir(&tmp.path().join("daemon"));
     let store = Store::open_offline(paths).unwrap();
@@ -232,7 +234,7 @@ async fn daemon_level_private_ledger_mapping_keeps_public_repo_clean() {
     store.sync_repo(&repo_id).await.unwrap();
 
     // Private remote now carries refs/tuhdoo/data, while public_repo has ZERO tuhdoo refs or files
-    let priv_ref = Command::new("git")
+    let priv_ref = git_cmd()
         .arg("-C")
         .arg(&private_remote)
         .args(["rev-parse", "--verify", "refs/tuhdoo/data"])
@@ -240,7 +242,7 @@ async fn daemon_level_private_ledger_mapping_keeps_public_repo_clean() {
         .unwrap();
     assert!(priv_ref.status.success());
 
-    let pub_ref = Command::new("git")
+    let pub_ref = git_cmd()
         .arg("-C")
         .arg(&public_repo)
         .args(["rev-parse", "--verify", "--quiet", "refs/tuhdoo/data"])
@@ -255,32 +257,15 @@ async fn auto_fetch_on_first_attach_pulls_existing_remote_backlog() {
     let tmp = TempDir::new().unwrap();
     let origin = tmp.path().join("origin.git");
     std::fs::create_dir_all(&origin).unwrap();
-    assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(&origin)
-            .args(["init", "--bare", "--quiet"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    run_git(&origin, &["init", "--bare", "--quiet"]);
 
     let clone_a = tmp.path().join("clone-a");
     init_git_repo(&clone_a);
-    for args in [
-        vec!["remote", "add", "origin", origin.to_str().unwrap()],
-        vec!["push", "-u", "origin", "main", "--quiet"],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&clone_a)
-                .args(&args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    run_git(
+        &clone_a,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    run_git(&clone_a, &["push", "-u", "origin", "main", "--quiet"]);
 
     // Machine A creates a task and syncs refs/tuhdoo/data to origin
     let store_a = Store::open_offline(StorePaths::in_dir(&tmp.path().join("daemon-a"))).unwrap();
@@ -300,7 +285,7 @@ async fn auto_fetch_on_first_attach_pulls_existing_remote_backlog() {
     // Machine B makes a fresh clone and auto-attaches -> should fetch refs/tuhdoo/data immediately!
     let clone_b = tmp.path().join("clone-b");
     assert!(
-        Command::new("git")
+        git_cmd()
             .args([
                 "clone",
                 "--quiet",
@@ -491,33 +476,16 @@ async fn hosted_remote_url_attach_pulls_and_syncs_bare_mirror() {
     let tmp = TempDir::new().unwrap();
     let origin = tmp.path().join("hosted-origin.git");
     std::fs::create_dir_all(&origin).unwrap();
-    assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(&origin)
-            .args(["init", "--bare", "--quiet"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    run_git(&origin, &["init", "--bare", "--quiet"]);
 
     // Seed remote origin with one task from a local checkout
     let seed_clone = tmp.path().join("seed-clone");
     init_git_repo(&seed_clone);
-    for args in [
-        vec!["remote", "add", "origin", origin.to_str().unwrap()],
-        vec!["push", "-u", "origin", "main", "--quiet"],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&seed_clone)
-                .args(&args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    run_git(
+        &seed_clone,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    run_git(&seed_clone, &["push", "-u", "origin", "main", "--quiet"]);
     let local_store =
         Store::open_offline(StorePaths::in_dir(&tmp.path().join("local-daemon"))).unwrap();
     let local_id = local_store
@@ -714,35 +682,18 @@ async fn deleted_label_stays_deleted_across_diverged_crdt_merge_and_can_be_readd
     let tmp = TempDir::new().unwrap();
     let origin = tmp.path().join("origin-labels.git");
     std::fs::create_dir_all(&origin).unwrap();
-    assert!(
-        Command::new("git")
-            .arg("-C")
-            .arg(&origin)
-            .args(["init", "--bare", "--quiet"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    run_git(&origin, &["init", "--bare", "--quiet"]);
 
     let clone_a = tmp.path().join("clone-a");
     let clone_b = tmp.path().join("clone-b");
     init_git_repo(&clone_a);
-    for args in [
-        vec!["remote", "add", "origin", origin.to_str().unwrap()],
-        vec!["push", "-u", "origin", "main", "--quiet"],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&clone_a)
-                .args(&args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    run_git(
+        &clone_a,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    run_git(&clone_a, &["push", "-u", "origin", "main", "--quiet"]);
     assert!(
-        Command::new("git")
+        git_cmd()
             .args([
                 "clone",
                 "--quiet",
@@ -753,20 +704,8 @@ async fn deleted_label_stays_deleted_across_diverged_crdt_merge_and_can_be_readd
             .unwrap()
             .success()
     );
-    for args in [
-        vec!["config", "user.name", "Test"],
-        vec!["config", "user.email", "test@example.com"],
-    ] {
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&clone_b)
-                .args(&args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    run_git(&clone_b, &["config", "user.name", "Test"]);
+    run_git(&clone_b, &["config", "user.email", "test@example.com"]);
 
     let store_a = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-a"))).unwrap();
     let store_b = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-b"))).unwrap();
@@ -1367,6 +1306,7 @@ async fn failed_push_after_diverged_merge_reloads_head_so_local_writes_succeed()
     let origin = tmp.path().join("origin-failpush.git");
     std::fs::create_dir_all(&origin).unwrap();
     run_git(&origin, &["init", "--bare", "--quiet"]);
+    run_git(&origin, &["config", "core.hooksPath", "hooks"]);
 
     let clone_a = tmp.path().join("clone-a");
     init_git_repo(&clone_a);
@@ -1378,7 +1318,7 @@ async fn failed_push_after_diverged_merge_reloads_head_so_local_writes_succeed()
 
     let clone_b = tmp.path().join("clone-b");
     assert!(
-        Command::new("git")
+        git_cmd()
             .args([
                 "clone",
                 "--quiet",
@@ -1478,7 +1418,7 @@ async fn failed_push_after_diverged_merge_reloads_head_so_local_writes_succeed()
     // Also verify the background sync bridge path (Store::open_with_syncer)
     let clone_c = tmp.path().join("clone-c");
     assert!(
-        Command::new("git")
+        git_cmd()
             .args([
                 "clone",
                 "--quiet",
@@ -1683,7 +1623,7 @@ async fn set_ledger_mapping_validates_url_before_saving_and_cancels_pending_sync
 
     // Wait past the 300ms debounce -> cancelled sync must NOT have pushed to public_origin
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let pub_ref = Command::new("git")
+    let pub_ref = git_cmd()
         .arg("-C")
         .arg(&public_origin)
         .args(["rev-parse", "--verify", "--quiet", DATA_REF])
@@ -1706,7 +1646,7 @@ async fn set_ledger_mapping_validates_url_before_saving_and_cancels_pending_sync
         .unwrap();
     store.sync_repo(&repo_id).await.unwrap();
 
-    let priv_ref = Command::new("git")
+    let priv_ref = git_cmd()
         .arg("-C")
         .arg(&private_ledger)
         .args(["rev-parse", "--verify", "--quiet", DATA_REF])

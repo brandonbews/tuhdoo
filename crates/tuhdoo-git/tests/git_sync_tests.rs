@@ -10,15 +10,28 @@ use tuhdoo_git::{
     validate_remote_url,
 };
 
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+fn git_cmd() -> Command {
+    let null_dev = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "init.defaultBranch=main"])
+        .env("GIT_CONFIG_GLOBAL", null_dev)
+        .env("GIT_CONFIG_SYSTEM", null_dev)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
         .env("GIT_AUTHOR_NAME", "tester")
         .env("GIT_AUTHOR_EMAIL", "tester@local")
         .env("GIT_COMMITTER_NAME", "tester")
-        .env("GIT_COMMITTER_EMAIL", "tester@local")
+        .env("GIT_COMMITTER_EMAIL", "tester@local");
+    cmd
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = git_cmd()
+        .arg("-C")
+        .arg(dir)
+        .args(args)
         .output()
         .expect("git invocation failed");
     assert!(
@@ -38,6 +51,7 @@ fn setup_origin_and_clones() -> (TempDir, GitRepo, GitRepo, std::path::PathBuf) 
 
     std::fs::create_dir_all(&origin).unwrap();
     run_git(&origin, &["init", "--bare", "--quiet"]);
+    run_git(&origin, &["config", "core.hooksPath", "hooks"]);
 
     // Seed an initial code commit on `main`
     std::fs::create_dir_all(&clone_a).unwrap();
@@ -52,7 +66,7 @@ fn setup_origin_and_clones() -> (TempDir, GitRepo, GitRepo, std::path::PathBuf) 
     run_git(&clone_a, &["push", "-u", "origin", "main", "--quiet"]);
 
     // Clone B
-    let out = Command::new("git")
+    let out = git_cmd()
         .args([
             "clone",
             "--quiet",
@@ -352,7 +366,7 @@ fn read_tree_blobs_handles_over_2000_objects_without_pipe_deadlock() {
     // Populate 2,500 distinct blobs (~250 KB stdout, >100 KB stdin OIDs) via fast-import
     // so both stdin and stdout Unix pipe buffers (~64 KB) are exceeded simultaneously.
     let count = 2_500usize;
-    let mut fast_import = Command::new("git")
+    let mut fast_import = git_cmd()
         .arg("-C")
         .arg(&bare)
         .args(["fast-import", "--quiet"])
