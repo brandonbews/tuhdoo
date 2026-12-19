@@ -1,6 +1,6 @@
 # tuhdoo feature map
 
-Run these steps after starting an isolated daemon with `.claude/skills/verify-tuhdoo/verify.sh start`, sourcing `"$RUN_DIR/env.sh"`, and passing `verify.sh health "$RUN_DIR"`.
+Run these steps after starting an isolated daemon with `.agents/skills/verify-tuhdoo/verify.sh start`, sourcing `"$RUN_DIR/env.sh"`, and passing `verify.sh health "$RUN_DIR"`.
 
 All proof files go into `"$PROOF_DIR"` (`$RUN_DIR/proof`, outside git). Never point commands at `127.0.0.1:7420` or the checkout's own repository.
 
@@ -295,7 +295,7 @@ cat "$PROOF_DIR/03-sse.log"
 } | tee "$PROOF_DIR/04-web-and-guards.txt"
 
 # 2. Optional: spin up a second side-by-side daemon with Bearer auth to prove 401/200
-AUTH_INFO="$(TUHDOO_VERIFY_TOKEN="verify-secret-token" .claude/skills/verify-tuhdoo/verify.sh start --no-build)"
+AUTH_INFO="$(TUHDOO_VERIFY_TOKEN="verify-secret-token" .agents/skills/verify-tuhdoo/verify.sh start --no-build)"
 AUTH_DIR="$(printf '%s\n' "$AUTH_INFO" | awk -F= '$1=="RUN_DIR"{print $2}')"
 AUTH_URL="$(printf '%s\n' "$AUTH_INFO" | awk -F= '$1=="TUHDOO_URL"{print $2}')"
 {
@@ -306,7 +306,7 @@ AUTH_URL="$(printf '%s\n' "$AUTH_INFO" | awk -F= '$1=="TUHDOO_URL"{print $2}')"
   echo "=== /api/v1/repos with Bearer token (must be 200) ==="
   curl -sS -H 'Authorization: Bearer verify-secret-token' -o /dev/null -w 'HTTP %{http_code}\n' "$AUTH_URL/api/v1/repos"
 } | tee "$PROOF_DIR/04-bearer-auth.txt"
-.claude/skills/verify-tuhdoo/verify.sh stop "$AUTH_DIR"
+.agents/skills/verify-tuhdoo/verify.sh stop "$AUTH_DIR"
 ```
 
 **What proves it works:**
