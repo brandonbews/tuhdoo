@@ -2,8 +2,52 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>tuhdoo</title>
+    <link rel="icon" href="/src/assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/src/assets/icon.svg" />
+    <link rel="apple-touch-icon" href="/src/assets/apple-icon.png" />
+    <script>
+      (function () {
+        var own = Object.prototype.hasOwnProperty;
+        var packs = { signal: 1, slate: 1, paper: 1 };
+        var fonts = { system: 1, geometric: 1, editorial: 1, technical: 1 };
+        var densities = { compact: 1, default: 1, comfortable: 1 };
+        var modes = { system: 1, light: 1, dark: 1 };
+        var tints = { identity: 1, adaptive: 1 };
+        var saved = {};
+        try {
+          var raw = localStorage.getItem("tuhdoo.appearance.v1");
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") saved = parsed;
+          }
+        } catch (e) {}
+        var mode = own.call(modes, saved.mode) ? saved.mode : "system";
+        var pack = own.call(packs, saved.pack) ? saved.pack : "signal";
+        var font = own.call(fonts, saved.font) ? saved.font : "system";
+        var density = own.call(densities, saved.density) ? saved.density : "default";
+        var repoTint = own.call(tints, saved.repoTint) ? saved.repoTint : "identity";
+        var theme = mode;
+        if (mode === "system") {
+          try {
+            theme =
+              window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
+          } catch (e) {
+            theme = "dark";
+          }
+        }
+        var root = document.documentElement;
+        root.dataset.mode = mode;
+        root.dataset.theme = theme;
+        root.dataset.pack = pack;
+        root.dataset.font = font;
+        root.dataset.density = density;
+        root.dataset.repoTint = repoTint;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

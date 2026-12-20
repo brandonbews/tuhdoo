@@ -4,7 +4,7 @@ Local-first task tracker and MCP daemon backed by a hidden Git ref (`refs/tuhdoo
 
 ## Building and testing
 
-- `make check` runs Rust formatting, Clippy (`-D warnings`), `cargo test --workspace`, `web/` typecheck & build, and `site/` Biome lint, `astro check`, and zero-JS static build.
+- `make check` runs Rust formatting, Clippy (`-D warnings`), `cargo test --workspace`, `web/` typecheck, unit tests (`pnpm --dir web test`), & build, and `site/` Biome lint, `astro check`, and zero-JS static build.
 - `make release` builds `web/dist/`, embeds it into `target/release/tuhdoo`, and copies the binary to `bin/tuhdoo`.
 - In a fresh checkout, run `pnpm --dir web install` and `npm --prefix site ci` before `make check`.
 - The site in `site/` has its own commands and rules: `site/AGENTS.md`.

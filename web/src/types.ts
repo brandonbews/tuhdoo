@@ -88,6 +88,11 @@ export interface Note {
   created_at: number;
 }
 
+export interface EpicDetail extends EpicView {
+  notes: Note[];
+  tasks: TaskView[];
+}
+
 export interface TaskDetail extends TaskView {
   notes: Note[];
 }

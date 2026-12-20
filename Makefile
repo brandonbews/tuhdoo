@@ -22,6 +22,7 @@ release: build-web
 	cp target/release/tuhdoo bin/tuhdoo
 
 test: build-web
+	$(PNPM) --dir web test
 	$(CARGO) test --workspace
 
 lint: build-web lint-site
