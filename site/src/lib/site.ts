@@ -23,5 +23,5 @@ export const OG_IMAGE = {
   type: "image/png",
   width: 1200,
   height: 630,
-  alt: "The tuhdoo wordmark, its double o drawn as two glassy dividing cells, representing a local-first task tracker and MCP daemon backed by a hidden Git ref.",
+  alt: "The tuhdoo wordmark, its double o drawn as two crisp emerald dividing cells, representing a local-first task tracker and MCP daemon backed by a hidden Git ref.",
 };

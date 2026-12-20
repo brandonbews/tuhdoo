@@ -4,11 +4,10 @@
  * default styles (list markers, paragraph/heading margins).
  *
  * Identity: every color below derives from the brand mark
- * (public/brand/tuhdoo-lockup-dark.svg) — gradient stops #f2fff7 / #8bffbb /
- * #2fe884 / #0c9152, accents #35e87c / #b8ffd4 / #0c8a4d, wordmark #f4f7f2,
- * designed against surface #060806. The logo carries the richness; the site
- * stays quiet around it: flat surfaces, one accent family, no gradients or
- * glass outside the mark itself.
+ * (public/brand/tuhdoo-lockup-dark.svg) — emerald stops #87ffbc / #24db7a /
+ * #087c42, wordmark #f4f7f2, designed against dark obsidian surfaces. The logo
+ * carries the richness; the site stays quiet around it: flat surfaces, one
+ * accent family, no gradients outside the mark itself.
  */
 
 /* Cascade layers: a rule in `components` always beats a rule in `base`,
@@ -74,9 +73,8 @@
   --color-fg-muted: #5a635a;
   --color-border: #e1e6e0;
 
-  /* Accent family: the mark's emerald, deepened one step in light mode so
-   * link text clears AA on white (#0c8a4d, the delivered fleck green, lands
-   * at 4.41:1 — just short). */
+  /* Accent family: the mark's emerald, deepened in light mode so link text
+   * clears WCAG AA on white. */
   --color-accent: #0a7a44;
   --color-accent-strong: #075c33;
   --color-accent-fill: #0a7a44; /* button surface */
@@ -88,8 +86,8 @@
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
     sans-serif;
-  /* Sora (the wordmark face, @font-face above) for headings only; body copy
-   * stays on the system stack for long-form readability. */
+  /* Sora (@font-face above) for headings only; body copy stays on the system
+   * stack for long-form readability. */
   --font-heading: Sora, "Sora Fallback", var(--font-sans);
 
   /* Layout widths. prose-col: 42rem ≈ 70–75 characters per line at doc
@@ -107,8 +105,8 @@
     --color-fg: #f4f7f2; /* the wordmark fill */
     --color-fg-muted: #a9b3a7;
     --color-border: #222a22;
-    --color-accent: #35e87c; /* the mark's halo green */
-    --color-accent-strong: #8bffbb; /* the mark's upper gradient stop */
+    --color-accent: #35e87c;
+    --color-accent-strong: #8bffbb;
     --color-accent-fill: #2fe884;
     --color-accent-fill-contrast: #04170c;
     --color-selection: #14532d;
@@ -235,38 +233,36 @@
   }
 
   .logo .logo-body {
-    fill: url(#tl-glass-light);
+    fill: url(#tl-body-light);
   }
 
   .logo .logo-shade {
     fill: url(#tl-shade-light);
   }
 
-  .logo .logo-rim {
-    stroke: #0c8a4d;
-    opacity: 0.6;
+  .logo .logo-spec {
+    fill: url(#tl-spec-light);
   }
 
-  .logo .logo-halo {
-    fill: #0c9152;
+  .logo .logo-rim {
+    stroke: url(#tl-rim-light);
   }
 
   @media (prefers-color-scheme: dark) {
     .logo .logo-body {
-      fill: url(#tl-glass-dark);
+      fill: url(#tl-body-dark);
     }
 
     .logo .logo-shade {
       fill: url(#tl-shade-dark);
     }
 
-    .logo .logo-rim {
-      stroke: #b8ffd4;
-      opacity: 0.55;
+    .logo .logo-spec {
+      fill: url(#tl-spec-dark);
     }
 
-    .logo .logo-halo {
-      fill: #35e87c;
+    .logo .logo-rim {
+      stroke: url(#tl-rim-dark);
     }
   }
 

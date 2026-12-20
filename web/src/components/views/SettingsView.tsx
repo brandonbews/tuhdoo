@@ -99,7 +99,7 @@ const FONT_PREVIEW_FAMILY: Record<FontProfileId, CSSProperties> = {
       '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif',
   },
   geometric: {
-    fontFamily: '"Sora", "Avenir Next", system-ui, sans-serif',
+    fontFamily: '"Plus Jakarta Sans", "Avenir Next", system-ui, sans-serif',
   },
   editorial: {
     fontFamily: '"New York", "Iowan Old Style", Georgia, serif',

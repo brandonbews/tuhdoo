@@ -1,5 +1,5 @@
 // Web app manifest, served at /manifest.webmanifest. The PNG renditions in
-// public/ are rasterized from the flat favicon mark (public/icon.svg).
+// public/ are rasterized from the brand mark (public/icon.svg).
 import type { APIRoute } from "astro";
 
 const manifest = {
