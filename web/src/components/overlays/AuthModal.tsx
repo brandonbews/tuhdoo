@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import brandMarkUrl from "../../assets/icon.svg";
+import { Button } from "../primitives/Button";
+import { BrandMark } from "../primitives/Icons";
+import { useDialogFocus } from "./Picker";
 
 interface AuthModalProps {
   open: boolean;
   reason: string | null;
   onSubmit: (token: string) => Promise<void>;
 }
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
   const [token, setToken] = useState("");
@@ -25,34 +24,13 @@ export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
     if (!open || wasOpen) return;
     setToken("");
     setError(null);
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
-    return () => window.clearTimeout(timer);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !formRef.current) return;
-      const focusables = Array.from(
-        formRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (!formRef.current.contains(document.activeElement)) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      } else if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+  useDialogFocus({
+    open,
+    containerRef: formRef,
+    initialFocusRef: inputRef,
+  });
 
   if (!open) return null;
 
@@ -68,6 +46,7 @@ export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
       setToken("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      window.requestAnimationFrame(() => inputRef.current?.focus());
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -75,19 +54,20 @@ export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
   };
 
   return (
-    <div className="overlay-backdrop">
+    <div className="overlay-backdrop auth-backdrop">
       <form
         ref={formRef}
         className="modal-card auth-modal"
         role="dialog"
         aria-modal="true"
         aria-label="Connect to tuhdoo daemon"
+        tabIndex={-1}
         onSubmit={handleSubmit}
       >
         <div className="auth-modal-head">
           <div className="auth-brand-row">
             <div className="auth-brand-badge">
-              <img src={brandMarkUrl} alt="" width="22" height="22" />
+              <BrandMark size={22} />
             </div>
             <div>
               <h2 className="display auth-title">Connect to tuhdoo daemon</h2>
@@ -112,7 +92,7 @@ export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
               ref={inputRef}
               id="auth-token-input"
               type="password"
-              className="auth-token-input"
+              className={`auth-token-input${error ? " is-error" : ""}`}
               placeholder="Paste the token"
               autoComplete="current-password"
               value={token}
@@ -127,13 +107,14 @@ export function AuthModal({ open, reason, onSubmit }: AuthModalProps) {
         </div>
 
         <div className="auth-foot">
-          <button
+          <Button
+            variant="primary"
             type="submit"
-            className="btn btn-primary"
-            disabled={submitting || !token.trim()}
+            disabled={!token.trim()}
+            loading={submitting}
           >
             {submitting ? "Signing in…" : "Sign in"}
-          </button>
+          </Button>
         </div>
       </form>
     </div>

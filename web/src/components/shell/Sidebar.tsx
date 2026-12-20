@@ -1,13 +1,10 @@
 import type { MouseEvent } from "react";
-import brandMarkUrl from "../../assets/icon.svg";
 import { PACKS, type AppearanceState } from "../../lib/appearance";
 import { formatRoute, type AppRoute, type NavigableRoute } from "../../lib/router";
 import type { EpicView, RepoView, TaskView } from "../../types";
-import { RepoSwitcher } from "./RepoSwitcher";
-import { SyncIndicator } from "./SyncIndicator";
 import {
+  BrandMark,
   ChevronIcon,
-  EpicProgressRing,
   NavActiveIcon,
   NavDoneIcon,
   NavEpicsIcon,
@@ -16,7 +13,11 @@ import {
   NavNowIcon,
   SettingsIcon,
   SidebarIcon,
-} from "./icons";
+} from "../primitives/Icons";
+import { ProgressRing } from "../primitives/ProgressRing";
+import { Tooltip } from "../primitives/Tooltip";
+import { RepoSwitcher } from "./RepoSwitcher";
+import { SyncIndicator } from "./SyncIndicator";
 
 interface SidebarProps {
   route: AppRoute;
@@ -24,6 +25,8 @@ interface SidebarProps {
   epics: EpicView[];
   tasks: TaskView[];
   scope: string;
+  repoSwitcherOpen: boolean;
+  onRepoSwitcherOpenChange: (open: boolean) => void;
   offline: boolean;
   collapsed: boolean;
   appearance: AppearanceState;
@@ -31,6 +34,7 @@ interface SidebarProps {
   onSelectScope: (scope: string) => void;
   onOpenSync: (anchor: HTMLElement) => void;
   onOpenAppearance: (anchor: HTMLElement) => void;
+  onOpenAttachRepo: () => void;
   onRetryConnect: () => void;
   onToggleCollapse: () => void;
 }
@@ -45,6 +49,8 @@ export function Sidebar({
   epics,
   tasks,
   scope,
+  repoSwitcherOpen,
+  onRepoSwitcherOpenChange,
   offline,
   collapsed,
   appearance,
@@ -52,6 +58,7 @@ export function Sidebar({
   onSelectScope,
   onOpenSync,
   onOpenAppearance,
+  onOpenAttachRepo,
   onRetryConnect,
   onToggleCollapse,
 }: SidebarProps) {
@@ -168,12 +175,19 @@ export function Sidebar({
           className="brand-link"
           onClick={handleLink(nowTarget)}
         >
-          <img src={brandMarkUrl} alt="" width="20" height="20" />
+          <BrandMark size={20} />
           <span>tuhdoo</span>
         </a>
       </div>
 
-      <RepoSwitcher repos={repos} scope={scope} onSelectScope={onSelectScope} />
+      <RepoSwitcher
+        repos={repos}
+        scope={scope}
+        open={repoSwitcherOpen}
+        onOpenChange={onRepoSwitcherOpenChange}
+        onSelectScope={onSelectScope}
+        onOpenAttachRepo={onOpenAttachRepo}
+      />
 
       <div className="sidebar-scroll">
         <nav className="nav-list" aria-label="Views">
@@ -197,14 +211,16 @@ export function Sidebar({
         <div>
           <div className="sidebar-section-head">
             <span>Epics</span>
-            <a
-              className="icon-btn sidebar-section-more"
-              href={formatRoute(epicsTarget)}
-              aria-label="All epics"
-              onClick={handleLink(epicsTarget)}
-            >
-              <ChevronIcon dir="right" size={11} />
-            </a>
+            <Tooltip label="All epics" shortcut="G E" placement="top">
+              <a
+                className="icon-btn sidebar-section-more"
+                href={formatRoute(epicsTarget)}
+                aria-label="All epics"
+                onClick={handleLink(epicsTarget)}
+              >
+                <ChevronIcon dir="right" size={11} />
+              </a>
+            </Tooltip>
           </div>
           <div className="nav-list">
             {activeEpics.length > 0 ? (
@@ -219,7 +235,7 @@ export function Sidebar({
                     aria-current={isActive ? "page" : undefined}
                     onClick={handleLink(target)}
                   >
-                    <EpicProgressRing
+                    <ProgressRing
                       done={ep.done_count}
                       total={ep.total_count}
                       color={ep.color}
@@ -246,6 +262,7 @@ export function Sidebar({
           offline={offline}
           onOpenSync={onOpenSync}
           onRetryConnect={onRetryConnect}
+          onOpenAttachRepo={onOpenAttachRepo}
         />
 
         <div className="utility-bar">
@@ -263,25 +280,27 @@ export function Sidebar({
             </span>
           </button>
 
-          <a
-            className={`icon-btn${route.kind === "settings" ? " active" : ""}`}
-            href={formatRoute(settingsTarget)}
-            aria-label="Settings"
-            title="Settings"
-            onClick={handleLink(settingsTarget)}
-          >
-            <SettingsIcon size={14} />
-          </a>
+          <Tooltip label="Settings" shortcut="G S" placement="top">
+            <a
+              className={`icon-btn${route.kind === "settings" ? " active" : ""}`}
+              href={formatRoute(settingsTarget)}
+              aria-label="Settings"
+              onClick={handleLink(settingsTarget)}
+            >
+              <SettingsIcon size={14} />
+            </a>
+          </Tooltip>
 
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar ([)"
-            onClick={onToggleCollapse}
-          >
-            <SidebarIcon size={14} />
-          </button>
+          <Tooltip label="Collapse sidebar" shortcut="[" placement="top">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Collapse sidebar"
+              onClick={onToggleCollapse}
+            >
+              <SidebarIcon size={14} />
+            </button>
+          </Tooltip>
         </div>
       </div>
     </aside>

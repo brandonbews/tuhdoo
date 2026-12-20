@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { formatRelativeTime, type RepoView } from "../../types";
+import { formatRelativeTime, useSecondTick } from "../../lib/time";
+import type { RepoView } from "../../types";
+import { Button } from "../primitives/Button";
 import { getRepoSyncState, shortOid } from "../shell/SyncIndicator";
+import { useDialogFocus } from "./Picker";
 
 interface SyncPopoverProps {
   anchor: HTMLElement | null;
@@ -21,6 +24,7 @@ export function SyncPopover({
   onRetrySync,
   onClose,
 }: SyncPopoverProps) {
+  const now = useSecondTick();
   const popoverRef = useRef<HTMLDivElement>(null);
   const [copiedRepoId, setCopiedRepoId] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 12, left: 12 });
@@ -38,13 +42,21 @@ export function SyncPopover({
     const top =
       spaceAbove >= popRect.height + 6
         ? anchorRect.top - popRect.height - 6
-        : Math.max(margin, Math.min(window.innerHeight - popRect.height - margin, anchorRect.bottom + 6));
+        : Math.max(
+            margin,
+            Math.min(window.innerHeight - popRect.height - margin, anchorRect.bottom + 6),
+          );
     setPos({ top, left });
   }, [anchor, repos]);
 
+  useDialogFocus({
+    open: Boolean(anchor),
+    containerRef: popoverRef,
+    restoreFocusTo: anchor,
+  });
+
   useEffect(() => {
     if (!anchor) return;
-    popoverRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -57,6 +69,12 @@ export function SyncPopover({
   }, [anchor, onClose]);
 
   if (!anchor) return null;
+
+  const sortedRepos = [...repos].sort((a, b) => {
+    const aFail = getRepoSyncState(a) === "failing" ? 0 : 1;
+    const bFail = getRepoSyncState(b) === "failing" ? 0 : 1;
+    return aFail - bFail;
+  });
 
   const handleCopy = async (repoId: string, text: string) => {
     try {
@@ -82,6 +100,7 @@ export function SyncPopover({
         className="popover sync-popover"
         tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label="Git ledger sync"
         style={{ top: pos.top, left: pos.left }}
       >
@@ -104,7 +123,7 @@ export function SyncPopover({
           </div>
 
           <div className="sync-repo-list">
-            {repos.map((repo) => {
+            {sortedRepos.map((repo) => {
               const state = getRepoSyncState(repo);
               const syncing = Boolean(syncingRepoIds[repo.id]);
               const dotClass =
@@ -130,38 +149,39 @@ export function SyncPopover({
                     <>
                       <div className="error-code">{repo.sync.last_error}</div>
                       <div className="sync-repo-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger sync-retry-btn"
-                          disabled={syncing}
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          className="sync-retry-btn"
+                          loading={syncing}
                           onClick={() => onRetrySync(repo.id)}
                         >
                           {syncing ? "Syncing…" : "Retry sync"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-secondary"
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           onClick={() => void handleCopy(repo.id, repo.sync.last_error ?? "")}
                         >
                           {copiedRepoId === repo.id ? "Copied" : "Copy error"}
-                        </button>
+                        </Button>
                       </div>
                     </>
                   ) : (
                     <div className="sync-repo-row">
                       <span>
                         {state === "synced"
-                          ? `Synced ${formatRelativeTime(repo.sync.last_synced_at)}`
+                          ? `Synced ${formatRelativeTime(repo.sync.last_synced_at, now)}`
                           : "Never synced"}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        disabled={syncing}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        loading={syncing}
                         onClick={() => onRetrySync(repo.id)}
                       >
                         {syncing ? "Syncing…" : "Sync now"}
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>

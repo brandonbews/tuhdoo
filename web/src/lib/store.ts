@@ -1,4 +1,15 @@
-import type { EpicDetail, EpicView, LabelView, RepoView, TaskDetail, TaskView } from "../types";
+import type {
+  ActiveAgent,
+  EpicDetail,
+  EpicView,
+  LabelView,
+  Note,
+  Priority,
+  RepoView,
+  TaskDetail,
+  TaskStatus,
+  TaskView,
+} from "../types";
 import {
   ApiError,
   api,
@@ -20,10 +31,42 @@ export function mergeRefreshLevel(a: RefreshLevel, b: RefreshLevel): RefreshLeve
 }
 
 const COALESCE_MS = 60;
+const MAX_NON_ERROR_TOASTS = 3;
 
 export interface ActiveTaskTarget {
   repo: string;
   displayId: string;
+}
+
+export interface ToastItem {
+  id: number;
+  message: string;
+  subtext?: string;
+  tone: "default" | "error";
+  undo?: () => void;
+  retry?: () => void;
+  createdAt: number;
+}
+
+export interface TaskPatchFields {
+  title?: string;
+  description?: string;
+  status?: TaskStatus;
+  priority?: Priority | null;
+  epic_id?: string | null;
+  blocked_reason?: string | null;
+  blocked_by?: string[];
+  labels?: string[];
+  active_agent?: ActiveAgent | null;
+  expected_status?: TaskStatus;
+  expected_active_agent?: string | null;
+}
+
+export interface PatchTasksOptions {
+  toastMessage?: string;
+  undoMessage?: string;
+  errorLabel?: string;
+  undoable?: boolean;
 }
 
 export interface StoreSnapshot {
@@ -43,6 +86,7 @@ export interface StoreSnapshot {
   authReason: string | null;
   hasAuthToken: boolean;
   syncingRepoIds: Record<string, boolean>;
+  toasts: ToastItem[];
 }
 
 type Listener = () => void;
@@ -50,6 +94,112 @@ type Listener = () => void;
 export interface StoreCallbacks {
   onDisplayIdChanged?: (repoId: string, newDisplayId: string) => void;
   onActiveTaskRemoved?: () => void;
+}
+
+function cloneTask(task: TaskView): TaskView {
+  return {
+    ...task,
+    blocked_by: [...task.blocked_by],
+    labels: [...task.labels],
+    active_agent: task.active_agent ? { ...task.active_agent } : null,
+    latest_note: task.latest_note ? { ...task.latest_note } : null,
+  };
+}
+
+function applyOptimisticPatch(
+  task: TaskView,
+  patch: TaskPatchFields,
+  epics: EpicView[],
+): TaskView {
+  const next = cloneTask(task);
+  const prevStatus = task.status;
+
+  if (patch.title !== undefined) next.title = patch.title;
+  if (patch.description !== undefined) next.description = patch.description;
+  if (patch.priority !== undefined) next.priority = patch.priority;
+  if (patch.epic_id !== undefined) {
+    next.epic_id = patch.epic_id;
+    const ep = patch.epic_id ? epics.find((e) => e.id === patch.epic_id) ?? null : null;
+    next.epic_title = ep ? ep.title : null;
+    next.epic_color = ep ? ep.color : null;
+  }
+  if (patch.labels !== undefined) next.labels = [...patch.labels];
+  if (patch.blocked_by !== undefined) next.blocked_by = [...patch.blocked_by];
+  if (patch.active_agent !== undefined) {
+    next.active_agent = patch.active_agent ? { ...patch.active_agent } : null;
+  }
+
+  if (patch.status !== undefined) {
+    next.status = patch.status;
+    if (patch.status !== "blocked" && patch.blocked_reason === undefined) {
+      next.blocked_reason = null;
+    }
+    const wasClosed = prevStatus === "done" || prevStatus === "cancelled";
+    const isClosed = patch.status === "done" || patch.status === "cancelled";
+    if (isClosed && !wasClosed) {
+      next.closed_at = Date.now();
+      if (patch.active_agent === undefined) {
+        next.active_agent = null;
+      }
+    } else if (!isClosed) {
+      next.closed_at = null;
+    }
+  }
+
+  if (patch.blocked_reason !== undefined) {
+    next.blocked_reason = patch.blocked_reason;
+  }
+
+  next.updated_at = Date.now();
+  return next;
+}
+
+/**
+ * Builds the compensating PATCH payload to undo a task change, using the pre-change
+ * snapshot and the post-change state returned by the server.
+ */
+export function buildUndoPatch(
+  before: TaskView,
+  after: TaskView,
+  appliedPatch: TaskPatchFields,
+): TaskPatchFields {
+  const undo: TaskPatchFields = {};
+
+  if ("status" in appliedPatch) {
+    undo.status = before.status;
+    undo.blocked_reason = before.blocked_reason;
+    undo.expected_status = after.status;
+  } else if ("blocked_reason" in appliedPatch) {
+    undo.blocked_reason = before.blocked_reason;
+  }
+
+  if ("priority" in appliedPatch) {
+    undo.priority = before.priority;
+  }
+
+  if ("epic_id" in appliedPatch) {
+    undo.epic_id = before.epic_id;
+  }
+
+  if ("labels" in appliedPatch) {
+    undo.labels = [...before.labels];
+  }
+
+  if ("blocked_by" in appliedPatch) {
+    undo.blocked_by = [...before.blocked_by];
+  }
+
+  if (before.active_agent !== null && after.active_agent === null) {
+    undo.active_agent = { ...before.active_agent };
+    undo.expected_active_agent = null;
+  }
+
+  return undo;
+}
+
+function toTaskView(detail: TaskDetail): TaskView {
+  const { notes: _notes, ...view } = detail;
+  return view;
 }
 
 export class TuhdooStore {
@@ -75,6 +225,10 @@ export class TuhdooStore {
   private epicSeq = 0;
   private activeEpicId: string | null = null;
 
+  private toastSeq = 0;
+  private pendingWrites = 0;
+  private deferredRefresh: RefreshLevel = "none";
+
   constructor(callbacks: StoreCallbacks = {}) {
     this.callbacks = callbacks;
     const prefs = loadUiPrefs();
@@ -95,6 +249,7 @@ export class TuhdooStore {
       authReason: null,
       hasAuthToken: getStoredAuthToken() !== null,
       syncingRepoIds: {},
+      toasts: [],
     };
   }
 
@@ -116,6 +271,13 @@ export class TuhdooStore {
     this.listeners.forEach((fn) => fn());
   }
 
+  /**
+   * Seed snapshot state in unit tests without needing a live server.
+   */
+  hydrateForTest(patch: Partial<StoreSnapshot>): void {
+    this.emit(patch);
+  }
+
   private syncRepoIdentityColor(repos: RepoView[], scope: string): void {
     if (!scope || scope === "all") {
       setActiveRepoColor(null);
@@ -124,6 +286,45 @@ export class TuhdooStore {
     const repo = repos.find((r) => r.id === scope);
     setActiveRepoColor(repo?.color ?? null);
   }
+
+  pushToast(input: {
+    message: string;
+    subtext?: string;
+    tone?: "default" | "error";
+    undo?: () => void;
+    retry?: () => void;
+  }): number {
+    const id = ++this.toastSeq;
+    const item: ToastItem = {
+      id,
+      message: input.message,
+      subtext: input.subtext,
+      tone: input.tone ?? "default",
+      undo: input.undo,
+      retry: input.retry,
+      createdAt: Date.now(),
+    };
+
+    const existing = [...this.snapshot.toasts, item];
+    // Keep all error toasts intact; trim oldest non-error toasts beyond MAX_NON_ERROR_TOASTS.
+    let nonErrorCount = existing.filter((t) => t.tone !== "error").length;
+    const trimmed: ToastItem[] = [];
+    for (const toast of existing) {
+      if (toast.tone !== "error" && nonErrorCount > MAX_NON_ERROR_TOASTS) {
+        nonErrorCount--;
+        continue;
+      }
+      trimmed.push(toast);
+    }
+
+    this.emit({ toasts: trimmed });
+    return id;
+  }
+
+  dismissToast = (id: number): void => {
+    if (!this.snapshot.toasts.some((t) => t.id === id)) return;
+    this.emit({ toasts: this.snapshot.toasts.filter((t) => t.id !== id) });
+  };
 
   start(): void {
     if (this.started) return;
@@ -221,6 +422,10 @@ export class TuhdooStore {
 
   scheduleRefresh(level: RefreshLevel): void {
     if (!this.started || this.snapshot.authRequired || level === "none") return;
+    if (this.pendingWrites > 0) {
+      this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, level);
+      return;
+    }
     this.pendingLevel = mergeRefreshLevel(this.pendingLevel, level);
     if (this.coalesceTimer !== null) {
       clearTimeout(this.coalesceTimer);
@@ -233,6 +438,24 @@ export class TuhdooStore {
         void this.runRefresh(next);
       }
     }, COALESCE_MS);
+  }
+
+  private pauseInFlightRefreshForWrite(): void {
+    if (this.refreshAbort) {
+      this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, this.inFlightLevel);
+      this.refreshAbort.abort();
+      this.refreshAbort = null;
+      this.inFlightLevel = "none";
+    }
+  }
+
+  private flushDeferredRefresh(): void {
+    if (this.pendingWrites > 0) return;
+    const next = this.deferredRefresh;
+    this.deferredRefresh = "none";
+    if (next !== "none") {
+      this.scheduleRefresh(next);
+    }
   }
 
   private resolveScope(repos: RepoView[], requestedScope: string): string {
@@ -274,7 +497,7 @@ export class TuhdooStore {
         api.listLabels(scopeParam, controller.signal),
         api.listTasks({ repo: scopeParam }, controller.signal),
       ]);
-      if (seq !== this.refreshSeq || controller.signal.aborted) return;
+      if (seq !== this.refreshSeq || controller.signal.aborted || this.pendingWrites > 0) return;
 
       this.emit({
         repos,
@@ -341,6 +564,362 @@ export class TuhdooStore {
         }
       }
     }
+  }
+
+  private replaceTasksInSnapshot(
+    updates: Map<string, TaskView>,
+    details?: Map<string, TaskDetail>,
+  ): void {
+    const nextTasks = this.snapshot.tasks.map((t) => updates.get(t.id) ?? t);
+    let nextActiveTask = this.snapshot.activeTask;
+    if (nextActiveTask) {
+      const freshDetail = details?.get(nextActiveTask.id);
+      const freshView = updates.get(nextActiveTask.id);
+      if (freshDetail) {
+        nextActiveTask = freshDetail;
+      } else if (freshView) {
+        nextActiveTask = { ...freshView, notes: nextActiveTask.notes };
+      }
+    }
+    let nextActiveEpic = this.snapshot.activeEpic;
+    if (nextActiveEpic) {
+      const updatedEpicTasks = nextActiveEpic.tasks.map((t) => updates.get(t.id) ?? t);
+      nextActiveEpic = { ...nextActiveEpic, tasks: updatedEpicTasks };
+    }
+    this.emit({
+      tasks: nextTasks,
+      activeTask: nextActiveTask,
+      activeEpic: nextActiveEpic,
+    });
+  }
+
+  private findTaskById(taskId: string): TaskView | null {
+    const fromList = this.snapshot.tasks.find((t) => t.id === taskId);
+    if (fromList) return fromList;
+    if (this.snapshot.activeTask?.id === taskId) {
+      return toTaskView(this.snapshot.activeTask);
+    }
+    return this.snapshot.activeEpic?.tasks.find((t) => t.id === taskId) ?? null;
+  }
+
+  async patchTask(
+    taskId: string,
+    patch: TaskPatchFields,
+    options: PatchTasksOptions = {},
+  ): Promise<boolean> {
+    return this.patchTasks([taskId], () => patch, options);
+  }
+
+  async patchTasks(
+    taskIds: string[],
+    patchFor: (task: TaskView) => TaskPatchFields,
+    options: PatchTasksOptions = {},
+  ): Promise<boolean> {
+    const entries: Array<{ before: TaskView; patch: TaskPatchFields }> = [];
+    const seen = new Set<string>();
+    for (const id of taskIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const task = this.findTaskById(id);
+      if (!task) continue;
+      entries.push({ before: cloneTask(task), patch: patchFor(task) });
+    }
+    if (entries.length === 0) return false;
+
+    const optimisticMap = new Map<string, TaskView>();
+    for (const { before, patch } of entries) {
+      optimisticMap.set(before.id, applyOptimisticPatch(before, patch, this.snapshot.epics));
+    }
+    this.replaceTasksInSnapshot(optimisticMap);
+
+    this.pauseInFlightRefreshForWrite();
+    this.pendingWrites++;
+    try {
+      const settled = await Promise.allSettled(
+        entries.map(({ before, patch }) =>
+          api.patchTask(before.id, { repo: before.repo_id, ...patch }),
+        ),
+      );
+
+      const serverUpdates = new Map<string, TaskView>();
+      const serverDetails = new Map<string, TaskDetail>();
+      const succeeded: Array<{ before: TaskView; after: TaskView; patch: TaskPatchFields }> = [];
+      const failed: Array<{ before: TaskView; patch: TaskPatchFields; error: unknown }> = [];
+      let hadUnauthorized = false;
+
+      settled.forEach((result, idx) => {
+        const entry = entries[idx];
+        if (result.status === "fulfilled") {
+          const view = toTaskView(result.value);
+          serverUpdates.set(entry.before.id, view);
+          serverDetails.set(entry.before.id, result.value);
+          succeeded.push({ before: entry.before, after: view, patch: entry.patch });
+        } else {
+          if (result.reason instanceof ApiError && result.reason.status === 401) {
+            hadUnauthorized = true;
+          }
+          // Roll back only the failed task to its pre-change snapshot.
+          serverUpdates.set(entry.before.id, entry.before);
+          failed.push({ before: entry.before, patch: entry.patch, error: result.reason });
+        }
+      });
+
+      this.replaceTasksInSnapshot(serverUpdates, serverDetails);
+
+      if (failed.length === 0) {
+        const defaultMsg =
+          succeeded.length === 1
+            ? `Updated ${succeeded[0].before.display_id}`
+            : `Updated ${succeeded.length} tasks`;
+        const message = options.toastMessage ?? defaultMsg;
+        if (options.undoable !== false) {
+          let undoToastId = 0;
+          undoToastId = this.pushToast({
+            message,
+            undo: () => {
+              this.dismissToast(undoToastId);
+              void this.executeUndo(succeeded, options.undoMessage);
+            },
+          });
+        } else if (options.toastMessage) {
+          this.pushToast({ message: options.toastMessage });
+        }
+        return true;
+      }
+
+      if (!hadUnauthorized) {
+        const firstErr = failed[0].error;
+        const errDetail = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const total = entries.length;
+        const message =
+          total === 1
+            ? options.errorLabel ?? `Couldn't update ${failed[0].before.display_id}`
+            : `Couldn't update ${failed.length} of ${total} tasks`;
+        const failedIds = failed.map((f) => f.before.id);
+        const failedPatchById = new Map(failed.map((f) => [f.before.id, f.patch]));
+
+        const retryOptions: PatchTasksOptions =
+          failed.length < total
+            ? { errorLabel: options.errorLabel, undoable: options.undoable }
+            : options;
+
+        let errToastId = 0;
+        errToastId = this.pushToast({
+          message,
+          subtext: errDetail,
+          tone: "error",
+          retry: () => {
+            this.dismissToast(errToastId);
+            void this.patchTasks(
+              failedIds,
+              (task) => failedPatchById.get(task.id) ?? patchFor(task),
+              retryOptions,
+            );
+          },
+        });
+      }
+      return false;
+    } finally {
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      if (this.pendingWrites === 0) {
+        this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, "lists");
+        this.flushDeferredRefresh();
+      }
+    }
+  }
+
+  private async executeUndo(
+    items: Array<{ before: TaskView; after: TaskView; patch: TaskPatchFields }>,
+    undoMessage?: string,
+  ): Promise<void> {
+    const plan = items.map(({ before, after, patch }) => {
+      const current = this.findTaskById(before.id) ?? after;
+      const undoPatch = buildUndoPatch(before, after, patch);
+      return { current: cloneTask(current), before, after, undoPatch };
+    });
+
+    const optimisticMap = new Map<string, TaskView>();
+    for (const item of plan) {
+      optimisticMap.set(
+        item.before.id,
+        applyOptimisticPatch(item.current, item.undoPatch, this.snapshot.epics),
+      );
+    }
+    this.replaceTasksInSnapshot(optimisticMap);
+
+    this.pauseInFlightRefreshForWrite();
+    this.pendingWrites++;
+    try {
+      const settled = await Promise.allSettled(
+        plan.map(({ before, undoPatch }) =>
+          api.patchTask(before.id, { repo: before.repo_id, ...undoPatch }),
+        ),
+      );
+
+      const updates = new Map<string, TaskView>();
+      const details = new Map<string, TaskDetail>();
+      const conflicts: TaskView[] = [];
+      const otherFailed: Array<{ item: (typeof plan)[number]; error: unknown }> = [];
+      let hadUnauthorized = false;
+
+      settled.forEach((result, idx) => {
+        const item = plan[idx];
+        if (result.status === "fulfilled") {
+          updates.set(item.before.id, toTaskView(result.value));
+          details.set(item.before.id, result.value);
+        } else {
+          updates.set(item.before.id, item.current);
+          if (result.reason instanceof ApiError && result.reason.status === 401) {
+            hadUnauthorized = true;
+          } else if (result.reason instanceof ApiError && result.reason.status === 409) {
+            conflicts.push(item.before);
+          } else {
+            otherFailed.push({ item, error: result.reason });
+          }
+        }
+      });
+
+      this.replaceTasksInSnapshot(updates, details);
+
+      if (conflicts.length > 0) {
+        const msg =
+          plan.length === 1
+            ? `Couldn't undo — ${conflicts[0].display_id} changed since`
+            : `Couldn't undo — ${conflicts.length} of ${plan.length} tasks changed since`;
+        this.pushToast({ message: msg });
+      }
+
+      if (otherFailed.length > 0) {
+        if (!hadUnauthorized) {
+          const errMsg =
+            otherFailed[0].error instanceof Error
+              ? otherFailed[0].error.message
+              : String(otherFailed[0].error);
+          const msg =
+            plan.length === 1
+              ? `Couldn't undo ${otherFailed[0].item.before.display_id}`
+              : `Couldn't undo ${otherFailed.length} of ${plan.length} tasks`;
+          let errToastId = 0;
+          const retryItems = otherFailed.map((f) => ({
+            before: f.item.before,
+            after: f.item.after,
+            patch: items.find((i) => i.before.id === f.item.before.id)?.patch ?? {},
+          }));
+          errToastId = this.pushToast({
+            message: msg,
+            subtext: errMsg,
+            tone: "error",
+            retry: () => {
+              this.dismissToast(errToastId);
+              void this.executeUndo(retryItems, undoMessage);
+            },
+          });
+        }
+      }
+
+      if (conflicts.length > 0 || otherFailed.length > 0) {
+        return;
+      }
+
+      const okMsg =
+        undoMessage ??
+        (plan.length === 1
+          ? `Restored ${plan[0].before.display_id}`
+          : `Restored ${plan.length} tasks`);
+      this.pushToast({ message: okMsg });
+    } finally {
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      if (this.pendingWrites === 0) {
+        this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, "lists");
+        this.flushDeferredRefresh();
+      }
+    }
+  }
+
+  async createTask(body: {
+    repo: string;
+    title: string;
+    description?: string;
+    status?: TaskStatus;
+    priority?: Priority | null;
+    epic_id?: string | null;
+    labels?: string[];
+  }): Promise<TaskDetail> {
+    const created = await api.createTask(body);
+    const inScope = this.snapshot.scope === "all" || this.snapshot.scope === created.repo_id;
+    if (inScope) {
+      const view = toTaskView(created);
+      const exists = this.snapshot.tasks.some((t) => t.id === view.id);
+      const nextTasks = exists
+        ? this.snapshot.tasks.map((t) => (t.id === view.id ? view : t))
+        : [view, ...this.snapshot.tasks];
+      this.emit({ tasks: nextTasks });
+    }
+    this.pushToast({ message: `Created ${created.display_id} in Inbox` });
+    this.scheduleRefresh("lists");
+    return created;
+  }
+
+  async upsertLabel(body: { repo: string; name: string; color?: string }): Promise<LabelView> {
+    const label = await api.upsertLabel(body);
+    const matchesScope = this.snapshot.scope === "all" || this.snapshot.scope === label.repo_id;
+    if (matchesScope) {
+      const exists = this.snapshot.labels.some(
+        (l) => l.repo_id === label.repo_id && l.name === label.name,
+      );
+      const nextLabels = exists
+        ? this.snapshot.labels.map((l) =>
+            l.repo_id === label.repo_id && l.name === label.name ? label : l,
+          )
+        : [...this.snapshot.labels, label];
+      this.emit({ labels: nextLabels });
+    }
+    this.scheduleRefresh("all");
+    return label;
+  }
+
+  async deleteLabel(repoId: string, name: string): Promise<void> {
+    await api.deleteLabel(repoId, name);
+    this.emit({
+      labels: this.snapshot.labels.filter((l) => !(l.repo_id === repoId && l.name === name)),
+    });
+    this.pushToast({ message: `Deleted label ${name}` });
+    this.scheduleRefresh("all");
+  }
+
+  async attachRepo(path: string): Promise<RepoView> {
+    const repo = await api.attachRepo(path);
+    const exists = this.snapshot.repos.some((r) => r.id === repo.id);
+    const nextRepos = exists
+      ? this.snapshot.repos.map((r) => (r.id === repo.id ? repo : r))
+      : [...this.snapshot.repos, repo];
+    const nextScope = this.snapshot.scope || repo.id;
+    this.syncRepoIdentityColor(nextRepos, nextScope);
+    this.emit({ repos: nextRepos, scope: nextScope });
+    this.scheduleRefresh("all");
+    return repo;
+  }
+
+  async patchRepo(
+    repoId: string,
+    body: { color?: string | null; ledger_remote?: string | null },
+  ): Promise<RepoView> {
+    const updated = await api.patchRepo(repoId, body);
+    const nextRepos = this.snapshot.repos.map((r) => (r.id === updated.id ? updated : r));
+    this.syncRepoIdentityColor(nextRepos, this.snapshot.scope);
+    this.emit({ repos: nextRepos });
+    this.scheduleRefresh("repos");
+    return updated;
+  }
+
+  async addTaskNote(
+    taskId: string,
+    body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+  ): Promise<Note> {
+    const note = await api.addNote(taskId, body);
+    this.pushToast({ message: "Note posted" });
+    this.scheduleRefresh("lists");
+    return note;
   }
 
   setScope(nextScope: string, options?: { persist?: boolean }): void {
