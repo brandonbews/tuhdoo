@@ -36,6 +36,7 @@ jobs:
       - name: Format, lint, typecheck, and build web + Rust workspace
         run: |
           pnpm --dir web typecheck
+          pnpm --dir web test
           pnpm --dir web build
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
