@@ -1,0 +1,289 @@
+import type { MouseEvent } from "react";
+import brandMarkUrl from "../../assets/icon.svg";
+import { PACKS, type AppearanceState } from "../../lib/appearance";
+import { formatRoute, type AppRoute, type NavigableRoute } from "../../lib/router";
+import type { EpicView, RepoView, TaskView } from "../../types";
+import { RepoSwitcher } from "./RepoSwitcher";
+import { SyncIndicator } from "./SyncIndicator";
+import {
+  ChevronIcon,
+  EpicProgressRing,
+  NavActiveIcon,
+  NavDoneIcon,
+  NavEpicsIcon,
+  NavHoldIcon,
+  NavInboxIcon,
+  NavNowIcon,
+  SettingsIcon,
+  SidebarIcon,
+} from "./icons";
+
+interface SidebarProps {
+  route: AppRoute;
+  repos: RepoView[];
+  epics: EpicView[];
+  tasks: TaskView[];
+  scope: string;
+  offline: boolean;
+  collapsed: boolean;
+  appearance: AppearanceState;
+  onNavigate: (route: NavigableRoute) => void;
+  onSelectScope: (scope: string) => void;
+  onOpenSync: (anchor: HTMLElement) => void;
+  onOpenAppearance: (anchor: HTMLElement) => void;
+  onRetryConnect: () => void;
+  onToggleCollapse: () => void;
+}
+
+function isPlainClick(e: MouseEvent<HTMLAnchorElement>): boolean {
+  return !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
+}
+
+export function Sidebar({
+  route,
+  repos,
+  epics,
+  tasks,
+  scope,
+  offline,
+  collapsed,
+  appearance,
+  onNavigate,
+  onSelectScope,
+  onOpenSync,
+  onOpenAppearance,
+  onRetryConnect,
+  onToggleCollapse,
+}: SidebarProps) {
+  const liveCount = tasks.filter((t) => t.active_agent && t.status !== "blocked").length;
+  const blockedCount = tasks.filter((t) => t.status === "blocked").length;
+  const inboxCount = tasks.filter((t) => t.status === "inbox").length;
+  const activeCount = tasks.filter(
+    (t) => t.status === "ready" || t.status === "in_progress" || t.status === "blocked",
+  ).length;
+  const holdCount = tasks.filter((t) => t.status === "on_hold").length;
+
+  const currentRepo = scope === "all" ? null : repos.find((r) => r.id === scope) ?? null;
+  const scopedEpics = scope === "all" ? epics : epics.filter((e) => e.repo_id === scope);
+  const activeEpics = scopedEpics.filter((e) => e.status === "active");
+
+  const packSpec = PACKS.find((p) => p.id === appearance.pack) ?? PACKS[0];
+  const appearanceLabel =
+    appearance.repoTint === "adaptive" && currentRepo?.color ? currentRepo.name : packSpec.name;
+
+  const explicitRepo = "repo" in route && route.kind !== "task" ? route.repo : undefined;
+  const withRepo = <T extends Exclude<NavigableRoute, { kind: "task" }>>(target: T): T =>
+    explicitRepo && !target.repo ? { ...target, repo: explicitRepo } : target;
+
+  const handleLink = (target: NavigableRoute) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (isPlainClick(e)) {
+      e.preventDefault();
+      onNavigate(target);
+    }
+  };
+
+  const navItems: Array<{
+    key: string;
+    target: Exclude<NavigableRoute, { kind: "task" }>;
+    label: string;
+    active: boolean;
+    icon: React.ReactNode;
+    badges?: React.ReactNode;
+  }> = [
+    {
+      key: "now",
+      target: withRepo({ kind: "now" }),
+      label: "Now",
+      active: route.kind === "now",
+      icon: <NavNowIcon />,
+      badges:
+        liveCount > 0 ? (
+          <span
+            className="nav-pill-live"
+            aria-label={`${liveCount} ${liveCount === 1 ? "agent" : "agents"} working`}
+          >
+            <span className="live-dot" aria-hidden="true" />
+            {liveCount}
+          </span>
+        ) : null,
+    },
+    {
+      key: "inbox",
+      target: withRepo({ kind: "inbox" }),
+      label: "Inbox",
+      active: route.kind === "inbox",
+      icon: <NavInboxIcon />,
+      badges: inboxCount > 0 ? <span>{inboxCount}</span> : null,
+    },
+    {
+      key: "active",
+      target: withRepo({ kind: "active" }),
+      label: "Active",
+      active: route.kind === "active",
+      icon: <NavActiveIcon />,
+      badges: (
+        <>
+          {blockedCount > 0 && (
+            <span className="nav-blocked-dot" aria-label={`${blockedCount} blocked`}>
+              {blockedCount}
+            </span>
+          )}
+          <span>{activeCount}</span>
+        </>
+      ),
+    },
+    {
+      key: "epics",
+      target: withRepo({ kind: "epics" }),
+      label: "Epics",
+      active: route.kind === "epics" || route.kind === "epic",
+      icon: <NavEpicsIcon />,
+    },
+    {
+      key: "hold",
+      target: withRepo({ kind: "hold" }),
+      label: "On hold",
+      active: route.kind === "hold",
+      icon: <NavHoldIcon />,
+      badges: holdCount > 0 ? <span>{holdCount}</span> : null,
+    },
+    {
+      key: "done",
+      target: withRepo({ kind: "done" }),
+      label: "Done",
+      active: route.kind === "done",
+      icon: <NavDoneIcon />,
+    },
+  ];
+
+  const nowTarget = withRepo({ kind: "now" });
+  const epicsTarget = withRepo({ kind: "epics" });
+  const settingsTarget = withRepo({ kind: "settings" });
+
+  return (
+    <aside className="sidebar" aria-label="Workspace navigation" inert={collapsed || undefined}>
+      <div className="brand-bar">
+        <a
+          href={formatRoute(nowTarget)}
+          className="brand-link"
+          onClick={handleLink(nowTarget)}
+        >
+          <img src={brandMarkUrl} alt="" width="20" height="20" />
+          <span>tuhdoo</span>
+        </a>
+      </div>
+
+      <RepoSwitcher repos={repos} scope={scope} onSelectScope={onSelectScope} />
+
+      <div className="sidebar-scroll">
+        <nav className="nav-list" aria-label="Views">
+          {navItems.map((item) => (
+            <a
+              key={item.key}
+              className={`nav-item${item.active ? " active" : ""}`}
+              href={formatRoute(item.target)}
+              aria-current={item.active ? "page" : undefined}
+              onClick={handleLink(item.target)}
+            >
+              <span className="nav-icon">{item.icon}</span>
+              <span className="nav-label truncate">{item.label}</span>
+              {item.badges !== undefined && item.badges !== null && (
+                <span className="nav-badges">{item.badges}</span>
+              )}
+            </a>
+          ))}
+        </nav>
+
+        <div>
+          <div className="sidebar-section-head">
+            <span>Epics</span>
+            <a
+              className="icon-btn sidebar-section-more"
+              href={formatRoute(epicsTarget)}
+              aria-label="All epics"
+              onClick={handleLink(epicsTarget)}
+            >
+              <ChevronIcon dir="right" size={11} />
+            </a>
+          </div>
+          <div className="nav-list">
+            {activeEpics.length > 0 ? (
+              activeEpics.map((ep) => {
+                const target = withRepo({ kind: "epic", id: ep.id });
+                const isActive = route.kind === "epic" && route.id === ep.id;
+                return (
+                  <a
+                    key={ep.id}
+                    className={`epic-nav-item${isActive ? " active" : ""}`}
+                    href={formatRoute(target)}
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={handleLink(target)}
+                  >
+                    <EpicProgressRing
+                      done={ep.done_count}
+                      total={ep.total_count}
+                      color={ep.color}
+                      size={14}
+                    />
+                    <span className="truncate">{ep.title}</span>
+                    <span className="epic-nav-count">
+                      {ep.done_count}/{ep.total_count}
+                    </span>
+                  </a>
+                );
+              })
+            ) : (
+              <div className="sidebar-empty-hint">No active epics</div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="sidebar-footer">
+        <SyncIndicator
+          repos={repos}
+          scope={scope}
+          offline={offline}
+          onOpenSync={onOpenSync}
+          onRetryConnect={onRetryConnect}
+        />
+
+        <div className="utility-bar">
+          <button
+            type="button"
+            className="appearance-trigger"
+            aria-haspopup="dialog"
+            aria-label="Appearance"
+            onClick={(e) => onOpenAppearance(e.currentTarget)}
+          >
+            <span className="swatch-dot" aria-hidden="true" />
+            <span className="appearance-trigger-label truncate">{appearanceLabel}</span>
+            <span className="appearance-trigger-mode">
+              {appearance.resolved === "dark" ? "Dark" : "Light"}
+            </span>
+          </button>
+
+          <a
+            className={`icon-btn${route.kind === "settings" ? " active" : ""}`}
+            href={formatRoute(settingsTarget)}
+            aria-label="Settings"
+            title="Settings"
+            onClick={handleLink(settingsTarget)}
+          >
+            <SettingsIcon size={14} />
+          </a>
+
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar ([)"
+            onClick={onToggleCollapse}
+          >
+            <SidebarIcon size={14} />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

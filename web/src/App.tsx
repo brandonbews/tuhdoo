@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "./styles.css";
 import {
   ApiError,
   api,
@@ -6,7 +7,7 @@ import {
   isAbortError,
   setStoredAuthToken,
   setUnauthorizedHandler,
-} from "./api";
+} from "./lib/api";
 import { AttachRepoModal } from "./components/AttachRepoModal";
 import { AuthModal } from "./components/AuthModal";
 import { EpicHeader } from "./components/EpicHeader";

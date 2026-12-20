@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError } from "../api";
+import { ApiError } from "../lib/api";
 import { PriorityGlyph } from "../icons";
 import type { EpicStatus, EpicView, Priority } from "../types";
 import { EPIC_STATUSES, EPIC_STATUS_LABELS, PRIORITIES, PRIORITY_LABELS } from "../types";

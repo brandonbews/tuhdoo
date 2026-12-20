@@ -53,7 +53,7 @@ The full docs live in [`docs/`](docs/README.md) and are published statically by 
 ## Development
 
 ```sh
-make check    # Rust fmt, clippy (-D warnings), cargo test, web typecheck/build, site lint/typecheck/build
+make check    # Rust fmt, clippy (-D warnings), cargo test, web typecheck/test/build, site lint/typecheck/build
 make release  # Builds web/dist, embeds it into target/release/tuhdoo, copies to bin/tuhdoo
 ```
 

@@ -4,6 +4,21 @@ Run these steps after starting an isolated daemon with `.agents/skills/verify-tu
 
 All proof files go into `"$PROOF_DIR"` (`$RUN_DIR/proof`, outside git). Never point commands at `127.0.0.1:7420` or the checkout's own repository.
 
+### Seeding demo data (`seed-demo.sh`)
+
+To populate an isolated daemon with rich demo data spanning multiple repositories, sync states, epic statuses, task statuses/priorities, agent claims/notes, blocked dependencies, a long title, and an 8-label task, run after sourcing `"$RUN_DIR/env.sh"`:
+
+```sh
+.agents/skills/verify-tuhdoo/seed-demo.sh | tee "$PROOF_DIR/seed-demo.json"
+```
+
+`seed-demo.sh` creates all additional local Git repos and bare remotes inside `"$TUHDOO_VERIFY_RUN_DIR"` (never touching `127.0.0.1:7420` or the checkout):
+- `seed-repo` (`#10b981`, synced to a local bare remote)
+- `alpha-web` (`#a855f7`, never synced)
+- `broken-sync` (`#f43f5e`, mapped to a nonexistent `file://` ledger remote with sync triggered once to populate `sync.last_error`)
+
+It is safe to re-run against an already seeded daemon (prints a summary without duplicating records).
+
 ---
 
 ## 1. CLI Quick Capture & Hidden Git Ref Persistence
