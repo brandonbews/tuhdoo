@@ -649,10 +649,12 @@ export function SettingsView({
                       <div className="repo-card-head">
                         <div className="repo-card-id">
                           <RepoBadge repo={r} showName={false} />
-                          <strong className="repo-card-name">{r.name}</strong>
-                          <span className="mono repo-card-path truncate" title={r.local_path}>
-                            {r.local_path}
-                          </span>
+                          <div className="repo-card-text">
+                            <strong className="repo-card-name">{r.name}</strong>
+                            <span className="mono repo-card-path truncate" title={r.local_path}>
+                              {r.local_path}
+                            </span>
+                          </div>
                         </div>
                         <div className="repo-card-sync">
                           {syncState === "failing" ? (
@@ -811,7 +813,7 @@ export function SettingsView({
                       color={selectedLabelRepo.color}
                       small
                     />
-                    <span>{selectedLabelRepo.name}</span>
+                    <span className="truncate">{selectedLabelRepo.name}</span>
                     <ChevronIcon dir="down" size={10} />
                   </button>
                 )}
