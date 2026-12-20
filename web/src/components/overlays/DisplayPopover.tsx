@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ActiveGroup, ActiveOrder, VisibleRowProp } from "../../lib/uiPrefs";
+import { CloseIcon } from "../primitives/Icons";
 import { Switch } from "../primitives/Input";
 import { SegmentedControl } from "../primitives/SegmentedControl";
-import { useDialogFocus } from "./Picker";
+import { useDialogFocus, useIsPhone } from "./Picker";
 
 export interface DisplayPopoverProps {
   anchor: HTMLElement | null;
@@ -51,11 +52,13 @@ export function DisplayPopover({
   onToggleProp,
   onClose,
 }: DisplayPopoverProps) {
+  const isPhone = useIsPhone();
   const popoverRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 12, left: 12 });
 
   useLayoutEffect(() => {
-    if (!anchor || !popoverRef.current) return;
+    if (!anchor || isPhone || !popoverRef.current) return;
     const anchorRect = anchor.getBoundingClientRect();
     const popRect = popoverRef.current.getBoundingClientRect();
     const margin = 8;
@@ -70,17 +73,19 @@ export function DisplayPopover({
         ? Math.min(window.innerHeight - height - margin, anchorRect.bottom + 6)
         : Math.max(margin, anchorRect.top - height - 6);
     setPos({ top: Math.max(margin, top), left });
-  }, [anchor]);
+  }, [anchor, isPhone]);
 
   useDialogFocus({
     open: Boolean(anchor),
     containerRef: popoverRef,
+    skipAutoFocus: isPhone,
     restoreFocusTo: anchor,
   });
 
   useEffect(() => {
     if (!anchor) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -91,7 +96,99 @@ export function DisplayPopover({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [anchor, onClose]);
 
-  if (!anchor) return null;
+  if (!anchor || typeof document === "undefined") return null;
+
+  const content = (
+    <div className={isPhone ? "sheet-body-section" : "popover-section"}>
+      {!isPhone && (
+        <div className="popover-head">
+          <span className="section-eyebrow">Display options</span>
+        </div>
+      )}
+
+      <div className="appearance-group">
+        <span className="appearance-label">Group by (List)</span>
+        <SegmentedControl
+          ariaLabel="Group by"
+          value={groupBy}
+          options={GROUP_OPTIONS}
+          onChange={onChangeGroup}
+          fill
+        />
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-label">Order by</span>
+        <SegmentedControl
+          ariaLabel="Order by"
+          value={orderBy}
+          options={ORDER_OPTIONS}
+          onChange={onChangeOrder}
+          fill
+        />
+      </div>
+
+      <Switch
+        label="Show On hold column on Board"
+        checked={showHoldCol}
+        onChange={onToggleHoldCol}
+      />
+
+      <div className="popover-sep" />
+
+      <div className="appearance-group">
+        <span className="appearance-label">Visible properties</span>
+        <div className="display-prop-grid">
+          {PROP_OPTIONS.map((prop) => {
+            const active = visibleProps[prop.key];
+            return (
+              <button
+                key={prop.key}
+                type="button"
+                className={`btn btn-sm ${active ? "btn-primary" : "btn-secondary"}`}
+                aria-pressed={active}
+                onClick={() => onToggleProp(prop.key)}
+              >
+                {prop.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (isPhone) {
+    return createPortal(
+      <div
+        className="sheet-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          ref={popoverRef}
+          className="bottom-sheet"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+        >
+          <div className="sheet-grab" aria-hidden="true" />
+          <div className="sheet-head">
+            <span id={titleId} className="sheet-title">
+              Display options
+            </span>
+            <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
+              <CloseIcon size={15} />
+            </button>
+          </div>
+          <div className="sheet-scroll">{content}</div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
 
   return createPortal(
     <div
@@ -109,61 +206,7 @@ export function DisplayPopover({
         aria-label="Display options"
         style={{ top: pos.top, left: pos.left }}
       >
-        <div className="popover-section">
-          <div className="popover-head">
-            <span className="section-eyebrow">Display options</span>
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Group by (List)</span>
-            <SegmentedControl
-              ariaLabel="Group by"
-              value={groupBy}
-              options={GROUP_OPTIONS}
-              onChange={onChangeGroup}
-              fill
-            />
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Order by</span>
-            <SegmentedControl
-              ariaLabel="Order by"
-              value={orderBy}
-              options={ORDER_OPTIONS}
-              onChange={onChangeOrder}
-              fill
-            />
-          </div>
-
-          <Switch
-            label="Show On hold column on Board"
-            checked={showHoldCol}
-            onChange={onToggleHoldCol}
-          />
-
-          <div className="popover-sep" />
-
-          <div className="appearance-group">
-            <span className="appearance-label">Visible properties</span>
-            <div className="display-prop-grid">
-              {PROP_OPTIONS.map((prop) => {
-                const active = visibleProps[prop.key];
-                return (
-                  <button
-                    key={prop.key}
-                    type="button"
-                    className={`btn btn-sm ${active ? "btn-primary" : "btn-secondary"}`}
-                    aria-pressed={active}
-                    onClick={() => onToggleProp(prop.key)}
-                  >
-                    {prop.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        {content}
       </div>
     </div>,
     document.body,

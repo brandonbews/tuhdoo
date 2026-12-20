@@ -17,6 +17,7 @@ import {
 import { Kbd } from "../primitives/Kbd";
 import { LabelChip } from "../primitives/LabelChip";
 import { RepoBadge } from "../primitives/RepoBadge";
+import { NowViewSkeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { LiveTimer } from "../tasks/TaskRow";
 
@@ -26,7 +27,7 @@ export interface NowViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   onVisualOrderChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
   onOpenCapture: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
@@ -178,8 +179,8 @@ export function NowView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -244,7 +245,7 @@ export function NowView({
         <div className="vh-right">
           {store.repos.length > 0 && (
             <Tooltip label="New task" shortcut="C" placement="bottom">
-              <Button variant="primary" size="sm" onClick={onOpenCapture}>
+              <Button variant="primary" size="sm" className="hide-mobile" onClick={onOpenCapture}>
                 <PlusIcon size={12} />
                 <span className="btn-label-keep">New</span>
               </Button>
@@ -254,6 +255,9 @@ export function NowView({
       </header>
 
       <div className="view-scroll">
+        {!store.loaded && store.tasks.length === 0 ? (
+          <NowViewSkeleton />
+        ) : (
         <div className="now-wrap">
           {primaryBlocked ? (
             <section className="panel-card needs-card" id="now-needs" aria-label="Needs you">
@@ -647,6 +651,7 @@ export function NowView({
             )}
           </section>
         </div>
+        )}
       </div>
     </div>
   );

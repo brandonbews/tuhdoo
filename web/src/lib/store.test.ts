@@ -567,4 +567,37 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     store.signOut();
     expect(store.getSnapshot().hasAuthToken).toBe(false);
   });
+
+  it("tracks sseStatus connecting -> connected -> disconnected -> connected without false initial offline flash", async () => {
+    let statusCb: ((connected: boolean) => void) | undefined;
+    vi.spyOn(api, "subscribeEvents").mockImplementation((opts) => {
+      statusCb = opts.onStatus;
+      return () => {};
+    });
+    vi.spyOn(api, "listRepos").mockResolvedValue([]);
+    vi.spyOn(api, "listTasks").mockResolvedValue([]);
+    vi.spyOn(api, "listEpics").mockResolvedValue([]);
+    vi.spyOn(api, "listLabels").mockResolvedValue([]);
+
+    const store = new TuhdooStore();
+    expect(store.getSnapshot().sseStatus).toBe("connecting");
+    expect(store.getSnapshot().sseConnected).toBe(false);
+
+    store.start();
+    expect(store.getSnapshot().sseStatus).toBe("connecting");
+
+    statusCb?.(true);
+    expect(store.getSnapshot().sseStatus).toBe("connected");
+    expect(store.getSnapshot().sseConnected).toBe(true);
+
+    statusCb?.(false);
+    expect(store.getSnapshot().sseStatus).toBe("disconnected");
+    expect(store.getSnapshot().sseConnected).toBe(false);
+
+    statusCb?.(true);
+    expect(store.getSnapshot().sseStatus).toBe("connected");
+    expect(store.getSnapshot().sseConnected).toBe(true);
+
+    store.stop();
+  });
 });

@@ -38,6 +38,13 @@ export function Tooltip({
   };
 
   const show = () => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      !window.matchMedia("(hover: hover)").matches
+    ) {
+      return;
+    }
     clearDelay();
     delayRef.current = setTimeout(() => setVisible(true), 240);
   };

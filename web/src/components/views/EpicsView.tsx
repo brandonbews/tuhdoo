@@ -24,6 +24,7 @@ import {
 import { ProgressRing } from "../primitives/ProgressRing";
 import { RepoBadge } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
+import { EpicsGridSkeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 
 export interface EpicsViewProps {
@@ -31,7 +32,7 @@ export interface EpicsViewProps {
   store: StoreSnapshot;
   onUpdateRoute: (next: EpicsRoute, options?: { replace?: boolean }) => void;
   onNavigate: (route: NavigableRoute) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
   onOpenNewEpic: () => void;
 }
 
@@ -164,8 +165,8 @@ export function EpicsView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -229,13 +230,15 @@ export function EpicsView({
           </div>
         </div>
 
-        <div className="vh-right">
-          <SegmentedControl
-            ariaLabel="Epic status"
-            value={statusFilter}
-            options={STATUS_OPTIONS}
-            onChange={handleStatusChange}
-          />
+        <div className="vh-right epics-vh-right">
+          <div className="epics-status-scroll">
+            <SegmentedControl
+              ariaLabel="Epic status"
+              value={statusFilter}
+              options={STATUS_OPTIONS}
+              onChange={handleStatusChange}
+            />
+          </div>
 
           {store.repos.length > 0 && (
             <Button variant="primary" size="sm" onClick={onOpenNewEpic}>
@@ -247,7 +250,9 @@ export function EpicsView({
       </header>
 
       <div className="view-scroll">
-        {filteredEpics.length === 0 ? (
+        {!store.loaded && store.epics.length === 0 ? (
+          <EpicsGridSkeleton />
+        ) : filteredEpics.length === 0 ? (
           <EmptyState
             icon={<EpicIcon status="planned" size={22} />}
             title={hasFilters ? "No matching epics" : "No epics yet"}

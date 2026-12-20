@@ -50,7 +50,7 @@ export interface SettingsViewProps {
   overlayResetKey: number;
   onUpdateAppearance: (patch: Partial<PersistedAppearance>) => void;
   onNavigate: (route: NavigableRoute, options?: { replace?: boolean }) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
   onOpenAttachRepo: () => void;
   onRetrySync: (repoId: string) => void;
   onPatchRepo: (
@@ -398,8 +398,8 @@ export function SettingsView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>

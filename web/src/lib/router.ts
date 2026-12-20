@@ -1,6 +1,6 @@
 import type { ActiveGroup, ActiveLayout, ActiveOrder, InboxLayout } from "./uiPrefs";
 
-export const BASE_PATH = "/next";
+export const BASE_PATH = "";
 
 export type PriorityParam = "urgent" | "high" | "medium" | "low" | "none";
 export type EpicsStatusFilter = "all" | "active" | "planned" | "paused" | "completed";

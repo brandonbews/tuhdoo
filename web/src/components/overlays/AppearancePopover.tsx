@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DENSITIES,
   FONTS,
@@ -7,9 +8,9 @@ import {
   type AppearanceState,
   type PersistedAppearance,
 } from "../../lib/appearance";
-import { CheckIcon } from "../primitives/Icons";
+import { CheckIcon, CloseIcon } from "../primitives/Icons";
 import { SegmentedControl } from "../primitives/SegmentedControl";
-import { useDialogFocus } from "./Picker";
+import { useDialogFocus, useIsPhone } from "./Picker";
 
 interface AppearancePopoverProps {
   anchor: HTMLElement | null;
@@ -35,11 +36,13 @@ export function AppearancePopover({
   onUpdate,
   onClose,
 }: AppearancePopoverProps) {
+  const isPhone = useIsPhone();
   const popoverRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 12, left: 12 });
 
   useLayoutEffect(() => {
-    if (!anchor || !popoverRef.current) return;
+    if (!anchor || isPhone || !popoverRef.current) return;
     const anchorRect = anchor.getBoundingClientRect();
     const popRect = popoverRef.current.getBoundingClientRect();
     const margin = 8;
@@ -56,17 +59,19 @@ export function AppearancePopover({
             Math.min(window.innerHeight - popRect.height - margin, anchorRect.bottom + 6),
           );
     setPos({ top, left });
-  }, [anchor]);
+  }, [anchor, isPhone]);
 
   useDialogFocus({
     open: Boolean(anchor),
     containerRef: popoverRef,
+    skipAutoFocus: isPhone,
     restoreFocusTo: anchor,
   });
 
   useEffect(() => {
     if (!anchor) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -77,9 +82,139 @@ export function AppearancePopover({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [anchor, onClose]);
 
-  if (!anchor) return null;
+  if (!anchor || typeof document === "undefined") return null;
 
-  return (
+  const content = (
+    <div className={isPhone ? "sheet-body-section" : "popover-section"}>
+      {!isPhone && (
+        <div className="popover-head">
+          <span className="section-eyebrow">Appearance</span>
+        </div>
+      )}
+
+      <div className="appearance-group">
+        <span className="appearance-label">Color pack</span>
+        <div className="appearance-grid-2">
+          {PACKS.map((pk) => {
+            const palette = pk[appearance.resolved];
+            const active = appearance.pack === pk.id;
+            return (
+              <button
+                key={pk.id}
+                type="button"
+                className={`popover-item pack-option${active ? " selected" : ""}`}
+                aria-pressed={active}
+                onClick={() => onUpdate({ pack: pk.id })}
+              >
+                <span className="pack-swatch" aria-hidden="true">
+                  <span className="pack-swatch-half" style={{ background: palette.bg }} />
+                  <span className="pack-swatch-half" style={{ background: palette.accent }} />
+                </span>
+                <span className="pack-option-name">{pk.name}</span>
+                {active && (
+                  <span className="popover-check">
+                    <CheckIcon size={11} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-label">Repo theme</span>
+        <SegmentedControl
+          ariaLabel="Repo theme"
+          fill
+          value={appearance.repoTint}
+          options={REPO_TINT_OPTIONS}
+          onChange={(repoTint) => onUpdate({ repoTint })}
+        />
+        <span className="appearance-hint">
+          {appearance.repoTint === "adaptive"
+            ? "Tint surfaces & accent to match repo"
+            : "Identity bar only"}
+        </span>
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-label">Theme</span>
+        <SegmentedControl
+          ariaLabel="Theme"
+          fill
+          value={appearance.mode}
+          options={MODES}
+          onChange={(mode) => onUpdate({ mode })}
+        />
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-label">Font profile</span>
+        <div className="appearance-grid-2">
+          {FONTS.map((f) => {
+            const active = appearance.font === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                className={`btn btn-sm font-option ${active ? "btn-primary" : "btn-secondary"}`}
+                aria-pressed={active}
+                onClick={() => onUpdate({ font: f.id })}
+              >
+                {f.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="appearance-group">
+        <span className="appearance-label">Density</span>
+        <SegmentedControl
+          ariaLabel="Density"
+          fill
+          value={appearance.density}
+          options={DENSITIES.map((d) => ({ value: d.id, label: d.name }))}
+          onChange={(density) => onUpdate({ density })}
+        />
+      </div>
+    </div>
+  );
+
+  if (isPhone) {
+    return createPortal(
+      <div
+        className="sheet-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          ref={popoverRef}
+          className="bottom-sheet"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+        >
+          <div className="sheet-grab" aria-hidden="true" />
+          <div className="sheet-head">
+            <span id={titleId} className="sheet-title">
+              Appearance
+            </span>
+            <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose}>
+              <CloseIcon size={15} />
+            </button>
+          </div>
+          <div className="sheet-scroll">{content}</div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
+
+  return createPortal(
     <div
       className="popover-layer"
       onMouseDown={(e) => {
@@ -95,100 +230,9 @@ export function AppearancePopover({
         aria-label="Appearance"
         style={{ top: pos.top, left: pos.left }}
       >
-        <div className="popover-section">
-          <div className="popover-head">
-            <span className="section-eyebrow">Appearance</span>
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Color pack</span>
-            <div className="appearance-grid-2">
-              {PACKS.map((pk) => {
-                const palette = pk[appearance.resolved];
-                const active = appearance.pack === pk.id;
-                return (
-                  <button
-                    key={pk.id}
-                    type="button"
-                    className={`popover-item pack-option${active ? " selected" : ""}`}
-                    aria-pressed={active}
-                    onClick={() => onUpdate({ pack: pk.id })}
-                  >
-                    <span className="pack-swatch" aria-hidden="true">
-                      <span className="pack-swatch-half" style={{ background: palette.bg }} />
-                      <span className="pack-swatch-half" style={{ background: palette.accent }} />
-                    </span>
-                    <span className="pack-option-name">{pk.name}</span>
-                    {active && (
-                      <span className="popover-check">
-                        <CheckIcon size={11} />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Repo theme</span>
-            <SegmentedControl
-              ariaLabel="Repo theme"
-              fill
-              value={appearance.repoTint}
-              options={REPO_TINT_OPTIONS}
-              onChange={(repoTint) => onUpdate({ repoTint })}
-            />
-            <span className="appearance-hint">
-              {appearance.repoTint === "adaptive"
-                ? "Tint surfaces & accent to match repo"
-                : "Identity bar only"}
-            </span>
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Theme</span>
-            <SegmentedControl
-              ariaLabel="Theme"
-              fill
-              value={appearance.mode}
-              options={MODES}
-              onChange={(mode) => onUpdate({ mode })}
-            />
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Font profile</span>
-            <div className="appearance-grid-2">
-              {FONTS.map((f) => {
-                const active = appearance.font === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className={`btn btn-sm font-option ${active ? "btn-primary" : "btn-secondary"}`}
-                    aria-pressed={active}
-                    onClick={() => onUpdate({ font: f.id })}
-                  >
-                    {f.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="appearance-group">
-            <span className="appearance-label">Density</span>
-            <SegmentedControl
-              ariaLabel="Density"
-              fill
-              value={appearance.density}
-              options={DENSITIES.map((d) => ({ value: d.id, label: d.name }))}
-              onChange={(density) => onUpdate({ density })}
-            />
-          </div>
-        </div>
+        {content}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

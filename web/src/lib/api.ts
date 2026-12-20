@@ -538,7 +538,6 @@ export const api = {
       }
       activeController?.abort();
       activeController = null;
-      onStatus(false);
     };
   },
 };

@@ -5,7 +5,7 @@ A local-first task tracker and MCP daemon for coding agents and humans, backed b
 - **One lightweight Rust daemon** (`~7 MB` RAM idle) managing all your repositories on a single port (`127.0.0.1:7420`, private HTTPS over Tailscale via `tailscale serve`).
 - **Hidden Git ref storage** (`refs/tuhdoo/data`): written directly to `.git/objects` with zero worktrees — invisible in GitHub's Branches UI, never triggers CI or preview deployments, and auto-merges offline edits per field via Hybrid Logical Clocks (HLC).
 - **One global MCP endpoint** (`/mcp`): 9 focused tools (`list_tasks`, `get_task`, `create_task`, `update_task`, `add_note`, `list_epics`, `get_epic`, `upsert_epic`, `manage_repo`) with auto-onboarding, Git worktree deduplication, and atomic check-and-set claiming.
-- **Optional embedded Web App**: calm Linear-inspired UI compiled right into the single binary, with `Inbox` triage, `Active`, first-class `Epics`, `On Hold` / `Done`, slide-over detail sheet, keyboard shortcuts (`C`, `/`, `J`/`K`, `Enter`, `Esc`), and live SSE updates.
+- **Optional embedded Web App**: responsive desktop, tablet, and phone UI compiled into the single binary — with a `Now` control room for live agents and blocked tasks, keyboard-driven `Inbox` triage stack, `Active` drag-and-drop board and grouped list, first-class `Epics`, resizable split-pane and full-page task detail, command palette (`⌘K`), color/font/density customization, and live SSE updates.
 - **Private-ledger redirects**: map any public repository to a separate private Git remote in daemon config — zero committed `.tuhdoo` or `.mcp.json` files.
 
 ## Quick start

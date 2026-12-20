@@ -51,12 +51,12 @@ import {
   type PersistedAppearance,
 } from "../lib/appearance";
 import { renderMarkdown, toggleMarkdownCheckbox } from "../lib/markdown";
+import { BOARD_STATUS_LABELS } from "../lib/tasks";
 import {
   EPIC_STATUSES,
   EPIC_STATUS_LABELS,
   PRIORITIES,
   PRIORITY_LABELS,
-  STATUS_LABELS,
   type TaskStatus,
 } from "../types";
 
@@ -358,7 +358,7 @@ export function ComponentSheet({
                   <StatusIcon status={st} size={14} />
                   <StatusIcon status={st} size={18} />
                 </div>
-                <span className="stat-tile-label">{STATUS_LABELS[st]}</span>
+                <span className="stat-tile-label">{BOARD_STATUS_LABELS[st]}</span>
               </div>
             ))}
           </div>

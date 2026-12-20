@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useEffect, useRef, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
 import { BOARD_STATUS_LABELS } from "../../lib/tasks";
 import { formatElapsed, formatRelativeTime, useSecondTick } from "../../lib/time";
@@ -30,9 +30,11 @@ export interface TaskRowProps {
   focused: boolean;
   open: boolean;
   selected: boolean;
+  mobileSelectMode?: boolean;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
   onToggleSelect: (taskId: string, shiftKey: boolean) => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenPicker: (
     task: TaskView,
     field: "status" | "priority" | "epic" | "labels",
@@ -51,13 +53,38 @@ export function TaskRow({
   focused,
   open,
   selected,
+  mobileSelectMode = false,
   onOpenTask,
   onFocusTask,
   onToggleSelect,
+  onLongPressSelect,
   onOpenPicker,
   onNavigate,
   extraActions,
 }: TaskRowProps) {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+        suppressClearTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const taskHref = formatRoute({
     kind: "task",
     repo: task.repo_id,
@@ -68,7 +95,61 @@ export function TaskRow({
   const priorityLabel = task.priority === null ? "No priority" : PRIORITY_LABELS[task.priority];
   const statusLabel = BOARD_STATUS_LABELS[task.status];
 
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    suppressNextClickRef.current = false;
+    if (suppressClearTimerRef.current !== null) {
+      clearTimeout(suppressClearTimerRef.current);
+      suppressClearTimerRef.current = null;
+    }
+    if (!onLongPressSelect || e.button !== 0) return;
+    if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+    if (window.innerWidth > 640) return;
+    clearLongPress();
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressNextClickRef.current = true;
+      onLongPressSelect(task.id);
+    }, 450);
+  };
+
+  const handlePointerUpOrCancel = () => {
+    clearLongPress();
+    if (suppressNextClickRef.current) {
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+      }
+      suppressClearTimerRef.current = setTimeout(() => {
+        suppressClearTimerRef.current = null;
+        suppressNextClickRef.current = false;
+      }, 300);
+    }
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
+      clearLongPress();
+    }
+  };
+
   const handleRowLinkClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+        suppressClearTimerRef.current = null;
+      }
+      e.preventDefault();
+      return;
+    }
+    if (mobileSelectMode) {
+      e.preventDefault();
+      onFocusTask(task.id);
+      onToggleSelect(task.id, false);
+      return;
+    }
     if (e.shiftKey) {
       e.preventDefault();
       onFocusTask(task.id);
@@ -104,6 +185,10 @@ export function TaskRow({
       className={rowClasses}
       data-task-ulid={task.id}
       data-task-id={task.display_id}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
     >
       <button
         type="button"
@@ -164,6 +249,9 @@ export function TaskRow({
         className="row-title-wrap stretched"
         href={taskHref}
         onClick={handleRowLinkClick}
+        onContextMenu={(e) => {
+          if (onLongPressSelect && window.innerWidth <= 640) e.preventDefault();
+        }}
       >
         <span className="row-title">{task.title}</span>
         {task.blocked_reason && (
@@ -175,8 +263,12 @@ export function TaskRow({
 
       <div className="row-right">
         {visibleProps.labels && task.labels.length > 0 && (
-          <span className="row-labels" data-prop-anchor="labels">
-            {task.labels.map((name) => {
+          <span
+            className="row-labels"
+            data-prop-anchor="labels"
+            title={task.labels.length > 3 ? task.labels.join(", ") : undefined}
+          >
+            {task.labels.slice(0, 3).map((name) => {
               const def = labelsCatalog.find(
                 (l) => l.repo_id === task.repo_id && l.name === name,
               );
@@ -188,6 +280,9 @@ export function TaskRow({
                 />
               );
             })}
+            {task.labels.length > 3 && (
+              <span className="row-labels-more mono">+{task.labels.length - 3}</span>
+            )}
           </span>
         )}
 

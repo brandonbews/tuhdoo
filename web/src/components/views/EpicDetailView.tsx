@@ -68,11 +68,14 @@ export interface EpicDetailViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode: boolean;
   overlayResetKey: number;
   controllerRef: MutableRefObject<EpicDetailController | null>;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
+  onToggleMobileSelectMode: () => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenCapture: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
@@ -118,11 +121,14 @@ export function EpicDetailView({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode,
   overlayResetKey,
   controllerRef,
   onVisualOrderChange,
   onActiveTaskIdsChange,
   onToggleSidebar,
+  onToggleMobileSelectMode,
+  onLongPressSelect,
   onOpenCapture,
   onOpenTask,
   onFocusTask,
@@ -571,8 +577,8 @@ export function EpicDetailView({
               <button
                 type="button"
                 className="icon-btn sidebar-open-btn"
-                aria-label="Expand sidebar"
-                onClick={onToggleSidebar}
+                aria-label="Open navigation"
+                onClick={(e) => onToggleSidebar(e.currentTarget)}
               >
                 <SidebarIcon size={14} />
               </button>
@@ -653,8 +659,8 @@ export function EpicDetailView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -1071,10 +1077,22 @@ export function EpicDetailView({
               <div className="section-eyebrow">
                 Tasks in epic <span className="mono">{epicTasks.length}</span>
               </div>
-              <Button variant="secondary" size="sm" onClick={onOpenCapture}>
-                <PlusIcon size={12} />
-                <span>Add task</span>
-              </Button>
+              <div className="epic-tasks-head-actions">
+                {epicTasks.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary mobile-only-select"
+                    aria-pressed={mobileSelectMode}
+                    onClick={onToggleMobileSelectMode}
+                  >
+                    {mobileSelectMode ? "Done" : "Select"}
+                  </button>
+                )}
+                <Button variant="secondary" size="sm" onClick={onOpenCapture}>
+                  <PlusIcon size={12} />
+                  <span>Add task</span>
+                </Button>
+              </div>
             </div>
 
             {epicTasks.length === 0 ? (
@@ -1096,11 +1114,13 @@ export function EpicDetailView({
                 focusedTaskId={focusedTaskId}
                 openTaskId={openTaskId}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 embedded
                 onToggleGroup={handleToggleGroup}
                 onOpenTask={onOpenTask}
                 onFocusTask={onFocusTask}
                 onToggleSelect={onToggleSelect}
+                onLongPressSelect={onLongPressSelect}
                 onOpenPicker={onOpenTaskPicker}
                 onNavigate={onNavigate}
               />

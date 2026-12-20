@@ -16,11 +16,13 @@ export interface TaskListProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode?: boolean;
   embedded?: boolean;
   onToggleGroup: (groupKey: string) => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
   onToggleSelect: (taskId: string, shiftKey: boolean) => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenPicker: (
     task: TaskView,
     field: "status" | "priority" | "epic" | "labels",
@@ -40,11 +42,13 @@ export function TaskList({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode = false,
   embedded = false,
   onToggleGroup,
   onOpenTask,
   onFocusTask,
   onToggleSelect,
+  onLongPressSelect,
   onOpenPicker,
   onNavigate,
   renderRowActions,
@@ -98,9 +102,11 @@ export function TaskList({
                     focused={focusedTaskId === task.id}
                     open={openTaskId === task.id}
                     selected={selectedIds.has(task.id)}
+                    mobileSelectMode={mobileSelectMode}
                     onOpenTask={onOpenTask}
                     onFocusTask={onFocusTask}
                     onToggleSelect={onToggleSelect}
+                    onLongPressSelect={onLongPressSelect}
                     onOpenPicker={onOpenPicker}
                     onNavigate={onNavigate}
                     extraActions={renderRowActions?.(task)}

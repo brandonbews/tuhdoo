@@ -72,7 +72,13 @@ import {
 } from "../overlays/CommandPalette";
 import { ConfirmDialog } from "../overlays/ConfirmDialog";
 import { EpicModal } from "../overlays/EpicModal";
-import { Picker, type PickerOption } from "../overlays/Picker";
+import {
+  Picker,
+  useDialogFocus,
+  useIsPhone,
+  useIsTablet,
+  type PickerOption,
+} from "../overlays/Picker";
 import { QuickCaptureModal } from "../overlays/QuickCaptureModal";
 import { ShortcutsModal } from "../overlays/ShortcutsModal";
 import { SyncPopover } from "../overlays/SyncPopover";
@@ -104,6 +110,8 @@ import { HoldView } from "../views/HoldView";
 import { InboxView } from "../views/InboxView";
 import { NowView } from "../views/NowView";
 import { SettingsView } from "../views/SettingsView";
+import { MobileHeader } from "./MobileHeader";
+import { MobileTabBar } from "./MobileTabBar";
 import { Sidebar } from "./Sidebar";
 
 const ALL_STATUSES: readonly TaskStatus[] = [
@@ -322,7 +330,13 @@ export function AppShell({
   onPushToast,
   onPushErrorToast,
 }: AppShellProps) {
+  const isPhone = useIsPhone();
+  const isTablet = useIsTablet();
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => loadUiPrefs());
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
+  const [tabletDrawerTrigger, setTabletDrawerTrigger] = useState<HTMLElement | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [mobileSelectMode, setMobileSelectMode] = useState(false);
   const [repoSwitcherOpen, setRepoSwitcherOpen] = useState(false);
   const [syncAnchor, setSyncAnchor] = useState<HTMLElement | null>(null);
   const [appearanceAnchor, setAppearanceAnchor] = useState<HTMLElement | null>(null);
@@ -389,9 +403,38 @@ export function AppShell({
     };
   }, [clearChord]);
 
-  const toggleSidebar = useCallback(() => {
-    updateUiPrefs({ sidebarCollapsed: !uiPrefs.sidebarCollapsed });
-  }, [uiPrefs.sidebarCollapsed, updateUiPrefs]);
+  const toggleSidebar = useCallback(
+    (anchor?: HTMLElement | null) => {
+      if (isTablet) {
+        setTabletDrawerOpen((cur) => {
+          const next = !cur;
+          if (next) {
+            setTabletDrawerTrigger(
+              anchor ??
+                (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+            );
+          }
+          return next;
+        });
+        return;
+      }
+      updateUiPrefs({ sidebarCollapsed: !uiPrefs.sidebarCollapsed });
+    },
+    [isTablet, uiPrefs.sidebarCollapsed, updateUiPrefs],
+  );
+
+  useEffect(() => {
+    if (!isTablet && tabletDrawerOpen) {
+      setTabletDrawerOpen(false);
+    }
+  }, [isTablet, tabletDrawerOpen]);
+
+  useEffect(() => {
+    if (!isPhone) {
+      if (mobileMoreOpen) setMobileMoreOpen(false);
+      if (mobileSelectMode) setMobileSelectMode(false);
+    }
+  }, [isPhone, mobileMoreOpen, mobileSelectMode]);
 
   const hasRepos = store.repos.length > 0;
   const openTask: TaskDetailModel | null = store.activeTask;
@@ -436,7 +479,12 @@ export function AppShell({
     "repo" in mainViewRoute && mainViewRoute.kind !== "task" ? mainViewRoute.repo : undefined;
 
   const anyPopoverOpen = Boolean(
-    repoSwitcherOpen || syncAnchor || appearanceAnchor || taskPicker || blockedPrompt,
+    repoSwitcherOpen ||
+      syncAnchor ||
+      appearanceAnchor ||
+      taskPicker ||
+      blockedPrompt ||
+      mobileMoreOpen,
   );
   const anyModalOpen = Boolean(
     store.authRequired ||
@@ -455,6 +503,7 @@ export function AppShell({
     setSelectedIds(new Set());
     selectionAnchorRef.current = null;
     setFocusedTaskId(null);
+    setMobileSelectMode(false);
   }, [store.scope, mainViewRoute.kind, activeEpicRouteId]);
 
   // Clear visual/active task lists when leaving views that report them.
@@ -470,6 +519,7 @@ export function AppShell({
     if (!supportsSelection) {
       setSelectedIds(new Set());
       selectionAnchorRef.current = null;
+      setMobileSelectMode(false);
     }
   }, [supportsSelection]);
 
@@ -516,6 +566,16 @@ export function AppShell({
     }
   }, [openTask?.id]);
 
+  const isOverlayTaskPane = (isTablet || isPhone) && isSplitTask && route.kind === "task";
+  const hasAnyNestedDomDialog = Boolean(anyPopoverOpen || anyModalOpen || tabletDrawerOpen);
+
+  useDialogFocus({
+    open: isOverlayTaskPane,
+    trapActive: isOverlayTaskPane && !hasAnyNestedDomDialog,
+    containerRef: splitPaneRef,
+    skipAutoFocus: isPhone,
+  });
+
   // Observe split-pane width so aria-valuenow always reflects the live rendered width.
   useEffect(() => {
     if (!isSplitTask || !splitPaneRef.current) return;
@@ -534,6 +594,9 @@ export function AppShell({
   useEffect(() => {
     if (!store.authRequired) return;
     setOverlayResetKey((k) => k + 1);
+    setTabletDrawerOpen(false);
+    setMobileMoreOpen(false);
+    setMobileSelectMode(false);
     setRepoSwitcherOpen(false);
     setSyncAnchor(null);
     setAppearanceAnchor(null);
@@ -762,6 +825,27 @@ export function AppShell({
     },
     [visualTaskIds],
   );
+
+  const handleToggleMobileSelectMode = useCallback(() => {
+    setMobileSelectMode((cur) => {
+      if (cur) {
+        setSelectedIds(new Set());
+        selectionAnchorRef.current = null;
+      }
+      return !cur;
+    });
+  }, []);
+
+  const handleLongPressSelect = useCallback((taskId: string) => {
+    setMobileSelectMode(true);
+    setFocusedTaskId(taskId);
+    setSelectedIds((cur) => {
+      const next = new Set(cur);
+      next.add(taskId);
+      selectionAnchorRef.current = taskId;
+      return next;
+    });
+  }, []);
 
   const applyStatusChange = useCallback(
     (
@@ -1101,8 +1185,24 @@ export function AppShell({
       if (store.authRequired) return;
 
       const domOverlayOpen = Boolean(
-        document.querySelector('[role="dialog"], [role="alertdialog"]'),
+        document.querySelector('[role="dialog"]:not(.split-pane):not(.sidebar), [role="alertdialog"]'),
       );
+      if (
+        tabletDrawerOpen &&
+        !anyPopoverOpen &&
+        !anyModalOpen &&
+        !domOverlayOpen &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key === "[" &&
+        !isEditableElement(e.target)
+      ) {
+        e.preventDefault();
+        clearChord();
+        setTabletDrawerOpen(false);
+        return;
+      }
       const activeEl = document.activeElement;
       const composerFocused =
         activeEl instanceof HTMLElement && activeEl.hasAttribute("data-note-composer");
@@ -1131,7 +1231,7 @@ export function AppShell({
             mainViewRoute.kind === "inbox" &&
             effectiveInboxLayout === "stack",
           isEditable: isEditableElement(e.target),
-          modalOpen: anyModalOpen || (!anyPopoverOpen && domOverlayOpen),
+          modalOpen: anyModalOpen || tabletDrawerOpen || (!anyPopoverOpen && domOverlayOpen),
           popoverOpen: anyPopoverOpen,
           splitPaneOpen: isSplitTask,
           composerOpen: composerFocused,
@@ -1150,6 +1250,8 @@ export function AppShell({
           e.preventDefault();
           clearChord();
           setOverlayResetKey((k) => k + 1);
+          setTabletDrawerOpen(false);
+          setMobileMoreOpen(false);
           setRepoSwitcherOpen(false);
           setSyncAnchor(null);
           setAppearanceAnchor(null);
@@ -1202,6 +1304,7 @@ export function AppShell({
         case "close_popover":
           e.preventDefault();
           clearChord();
+          setMobileMoreOpen(false);
           setRepoSwitcherOpen(false);
           setBlockedPrompt(null);
           setTaskPicker(null);
@@ -1211,6 +1314,7 @@ export function AppShell({
         case "close_modal":
           e.preventDefault();
           clearChord();
+          setTabletDrawerOpen(false);
           confirmPrompt?.onCancel?.();
           setConfirmPrompt(null);
           setPaletteOpen(false);
@@ -1398,7 +1502,7 @@ export function AppShell({
     setAppearanceAnchor(null);
   }, []);
 
-  const offline = store.loaded && !store.sseConnected && !store.authRequired;
+  const offline = store.sseStatus === "disconnected" && !store.authRequired;
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
 
@@ -1678,39 +1782,93 @@ export function AppShell({
       : undefined;
 
   const cliAttachHint = "tuhdoo repo add <path>";
+  const phoneTaskOverlayOpen = isPhone && isSplitTask && route.kind === "task";
+  const tabletBackdropOpen = isTablet && (tabletDrawerOpen || isSplitTask);
+
+  const shellClasses = [
+    "app-shell",
+    uiPrefs.sidebarCollapsed ? "sidebar-collapsed" : "",
+    isTablet && tabletDrawerOpen ? "drawer-sidebar-open" : "",
+    isPhone && mobileSelectMode ? "mobile-select-mode" : "",
+    selectedIds.size > 0 ? "has-bulk" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <>
       <div className="repo-top-bar" aria-hidden="true" />
-      <div className={`app-shell${uiPrefs.sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-        <Sidebar
-          route={mainViewRoute}
-          repos={store.repos}
-          epics={store.epics}
-          tasks={store.tasks}
-          scope={store.scope}
-          repoSwitcherOpen={repoSwitcherOpen}
-          onRepoSwitcherOpenChange={setRepoSwitcherOpen}
-          offline={offline}
-          collapsed={uiPrefs.sidebarCollapsed}
-          appearance={appearance}
-          onNavigate={(target) => void navigateGuarded(target)}
-          onSelectScope={handleSelectScopeGuarded}
-          onOpenSync={(anchor) => {
-            setAppearanceAnchor(null);
-            setSyncAnchor((cur) => (cur ? null : anchor));
-          }}
-          onOpenAppearance={(anchor) => {
-            setSyncAnchor(null);
-            setAppearanceAnchor((cur) => (cur ? null : anchor));
-          }}
-          onOpenAttachRepo={() => setAttachOpen(true)}
-          onRetryConnect={onRetryConnect}
-          onToggleCollapse={toggleSidebar}
-        />
+      <div className={shellClasses}>
+        {isPhone ? (
+          !isFullTask && !phoneTaskOverlayOpen ? (
+            <MobileHeader
+              repos={store.repos}
+              scope={store.scope}
+              explicitRepo={explicitRepo}
+              offline={offline}
+              repoSwitcherOpen={repoSwitcherOpen}
+              onRepoSwitcherOpenChange={setRepoSwitcherOpen}
+              onSelectScope={handleSelectScopeGuarded}
+              onNavigate={(target) => void navigateGuarded(target)}
+              onOpenSearch={() => {
+                setPaletteInitialQuery("");
+                setPaletteMode("search");
+                setPaletteOpen(true);
+              }}
+              onOpenSync={(anchor) => {
+                setAppearanceAnchor(null);
+                setSyncAnchor((cur) => (cur ? null : anchor));
+              }}
+              onOpenCapture={() => setCaptureOpen(true)}
+              onOpenAttachRepo={() => setAttachOpen(true)}
+            />
+          ) : null
+        ) : (
+          <Sidebar
+            route={mainViewRoute}
+            repos={store.repos}
+            epics={store.epics}
+            tasks={store.tasks}
+            scope={store.scope}
+            repoSwitcherOpen={repoSwitcherOpen}
+            onRepoSwitcherOpenChange={setRepoSwitcherOpen}
+            offline={offline}
+            collapsed={uiPrefs.sidebarCollapsed}
+            isTablet={isTablet}
+            drawerOpen={tabletDrawerOpen}
+            drawerTrigger={tabletDrawerTrigger}
+            subOverlayOpen={Boolean(
+              repoSwitcherOpen || syncAnchor || appearanceAnchor || anyModalOpen,
+            )}
+            onCloseDrawer={() => setTabletDrawerOpen(false)}
+            appearance={appearance}
+            onNavigate={(target) => void navigateGuarded(target)}
+            onSelectScope={(nextScope) => {
+              if (isTablet) setTabletDrawerOpen(false);
+              handleSelectScopeGuarded(nextScope);
+            }}
+            onOpenSync={(anchor) => {
+              setAppearanceAnchor(null);
+              setSyncAnchor((cur) => (cur ? null : anchor));
+            }}
+            onOpenAppearance={(anchor) => {
+              setSyncAnchor(null);
+              setAppearanceAnchor((cur) => (cur ? null : anchor));
+            }}
+            onOpenAttachRepo={() => {
+              if (isTablet) setTabletDrawerOpen(false);
+              setAttachOpen(true);
+            }}
+            onRetryConnect={onRetryConnect}
+            onToggleCollapse={() => toggleSidebar()}
+          />
+        )}
 
         <div className="workspace">
-          <main className="main-col">
+          <main
+            className="main-col"
+            inert={phoneTaskOverlayOpen || tabletBackdropOpen || undefined}
+          >
             {offline && (
               <div className="offline-banner" role="status" aria-live="polite">
                 <div className="offline-banner-left">
@@ -1783,11 +1941,14 @@ export function AppShell({
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 onUpdateRoute={handleUpdateInboxRoute}
                 onUpdateUiPrefs={updateUiPrefs}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
                 onToggleSidebar={toggleSidebar}
+                onToggleMobileSelectMode={handleToggleMobileSelectMode}
+                onLongPressSelect={isPhone ? handleLongPressSelect : undefined}
                 onOpenCapture={() => setCaptureOpen(true)}
                 onOpenTask={(t) => handleOpenTask(t, false)}
                 onFocusTask={setFocusedTaskId}
@@ -1807,12 +1968,15 @@ export function AppShell({
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 overlayResetKey={overlayResetKey}
                 onUpdateRoute={handleUpdateViewRoute}
                 onUpdateUiPrefs={updateUiPrefs}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
                 onToggleSidebar={toggleSidebar}
+                onToggleMobileSelectMode={handleToggleMobileSelectMode}
+                onLongPressSelect={isPhone ? handleLongPressSelect : undefined}
                 onOpenCapture={() => setCaptureOpen(true)}
                 onOpenTask={(t) => handleOpenTask(t, false)}
                 onFocusTask={setFocusedTaskId}
@@ -1841,11 +2005,14 @@ export function AppShell({
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 overlayResetKey={overlayResetKey}
                 controllerRef={epicDetailControllerRef}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
                 onToggleSidebar={toggleSidebar}
+                onToggleMobileSelectMode={handleToggleMobileSelectMode}
+                onLongPressSelect={isPhone ? handleLongPressSelect : undefined}
                 onOpenCapture={() => setCaptureOpen(true)}
                 onOpenTask={(t) => handleOpenTask(t, false)}
                 onFocusTask={setFocusedTaskId}
@@ -1864,10 +2031,13 @@ export function AppShell({
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 onUpdateRoute={handleUpdateViewRoute}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
                 onToggleSidebar={toggleSidebar}
+                onToggleMobileSelectMode={handleToggleMobileSelectMode}
+                onLongPressSelect={isPhone ? handleLongPressSelect : undefined}
                 onOpenCapture={() => setCaptureOpen(true)}
                 onOpenTask={(t) => handleOpenTask(t, false)}
                 onFocusTask={setFocusedTaskId}
@@ -1887,10 +2057,13 @@ export function AppShell({
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
+                mobileSelectMode={mobileSelectMode}
                 onUpdateRoute={handleUpdateViewRoute}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
                 onToggleSidebar={toggleSidebar}
+                onToggleMobileSelectMode={handleToggleMobileSelectMode}
+                onLongPressSelect={isPhone ? handleLongPressSelect : undefined}
                 onOpenTask={(t) => handleOpenTask(t, false)}
                 onFocusTask={setFocusedTaskId}
                 onToggleSelect={handleToggleSelect}
@@ -1924,8 +2097,8 @@ export function AppShell({
                       <button
                         type="button"
                         className="icon-btn sidebar-open-btn"
-                        aria-label="Expand sidebar"
-                        onClick={toggleSidebar}
+                        aria-label="Open navigation"
+                        onClick={(e) => toggleSidebar(e.currentTarget)}
                       >
                         <SidebarIcon size={14} />
                       </button>
@@ -1966,6 +2139,7 @@ export function AppShell({
                           <Button
                             variant="primary"
                             size="sm"
+                            className="hide-mobile"
                             onClick={() => setCaptureOpen(true)}
                           >
                             <PlusIcon size={12} />
@@ -2107,10 +2281,26 @@ export function AppShell({
               />
               <aside
                 ref={splitPaneRef}
-                className="split-pane"
+                className={`split-pane${isPhone ? " is-phone-screen" : ""}`}
+                role={isTablet || isPhone ? "dialog" : undefined}
+                aria-modal={isTablet || isPhone ? true : undefined}
                 aria-label="Task detail"
-                style={splitPaneStyle}
+                tabIndex={isOverlayTaskPane ? -1 : undefined}
+                style={isPhone ? undefined : splitPaneStyle}
               >
+                {offline && isPhone && (
+                  <div className="offline-banner" role="status" aria-live="polite">
+                    <div className="offline-banner-left">
+                      <span className="sync-warn-dot" aria-hidden="true" />
+                      <span className="truncate">
+                        Reconnecting to daemon… Live updates paused; showing cached state.
+                      </span>
+                    </div>
+                    <button type="button" className="sync-retry-pill" onClick={onRetryConnect}>
+                      Retry
+                    </button>
+                  </div>
+                )}
                 <TaskDetail
                   mode="split"
                   task={store.activeTask}
@@ -2147,9 +2337,45 @@ export function AppShell({
             </>
           )}
         </div>
+
+        {isPhone && !isFullTask && !phoneTaskOverlayOpen && (
+          <MobileTabBar
+            route={mainViewRoute}
+            repos={store.repos}
+            tasks={store.tasks}
+            appearance={appearance}
+            offline={offline}
+            moreOpen={mobileMoreOpen}
+            onMoreOpenChange={setMobileMoreOpen}
+            onNavigate={(target) => void navigateGuarded(target)}
+            onOpenAppearance={(anchor) => {
+              setSyncAnchor(null);
+              setAppearanceAnchor(anchor);
+            }}
+            onOpenSync={(anchor) => {
+              setAppearanceAnchor(null);
+              setSyncAnchor(anchor);
+            }}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        )}
       </div>
 
-      {!isFullTask && supportsSelection && (
+      {tabletBackdropOpen && (
+        <div
+          className="drawer-backdrop open"
+          aria-hidden="true"
+          onClick={() => {
+            if (tabletDrawerOpen) {
+              setTabletDrawerOpen(false);
+            } else if (isSplitTask) {
+              void closeTaskPane();
+            }
+          }}
+        />
+      )}
+
+      {!isFullTask && !phoneTaskOverlayOpen && supportsSelection && (
         <BulkActionBar
           selectedCount={selectedIds.size}
           canEditEpic={canBulkEditEpic}
@@ -2159,6 +2385,7 @@ export function AppShell({
           onClear={() => {
             setSelectedIds(new Set());
             selectionAnchorRef.current = null;
+            setMobileSelectMode(false);
           }}
         />
       )}

@@ -1,4 +1,4 @@
-import type { DragEvent, MouseEvent } from "react";
+import { useEffect, useRef, type DragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
 import { BOARD_STATUS_LABELS } from "../../lib/tasks";
 import { formatRelativeTime } from "../../lib/time";
@@ -28,12 +28,14 @@ export interface BoardCardProps {
   focused: boolean;
   open: boolean;
   selected: boolean;
+  mobileSelectMode?: boolean;
   dragging: boolean;
   onDragStartTask: (taskId: string) => void;
   onDragEndTask: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
   onToggleSelect: (taskId: string, shiftKey: boolean) => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenPicker: (
     task: TaskView,
     field: "status" | "priority" | "epic" | "labels",
@@ -51,15 +53,40 @@ export function BoardCard({
   focused,
   open,
   selected,
+  mobileSelectMode = false,
   dragging,
   onDragStartTask,
   onDragEndTask,
   onOpenTask,
   onFocusTask,
   onToggleSelect,
+  onLongPressSelect,
   onOpenPicker,
   onNavigate,
 }: BoardCardProps) {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+        suppressClearTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const taskHref = formatRoute({
     kind: "task",
     repo: task.repo_id,
@@ -71,13 +98,68 @@ export function BoardCard({
   const statusLabel = BOARD_STATUS_LABELS[task.status];
 
   const handleDragStart = (e: DragEvent<HTMLElement>) => {
+    clearLongPress();
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData(DRAG_TASK_MIME, task.id);
     e.dataTransfer.setData("text/plain", task.id);
     onDragStartTask(task.id);
   };
 
+  const handlePointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    suppressNextClickRef.current = false;
+    if (suppressClearTimerRef.current !== null) {
+      clearTimeout(suppressClearTimerRef.current);
+      suppressClearTimerRef.current = null;
+    }
+    if (!onLongPressSelect || e.button !== 0) return;
+    if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+    if (window.innerWidth > 640) return;
+    clearLongPress();
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressNextClickRef.current = true;
+      onLongPressSelect(task.id);
+    }, 450);
+  };
+
+  const handlePointerUpOrCancel = () => {
+    clearLongPress();
+    if (suppressNextClickRef.current) {
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+      }
+      suppressClearTimerRef.current = setTimeout(() => {
+        suppressClearTimerRef.current = null;
+        suppressNextClickRef.current = false;
+      }, 300);
+    }
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
+      clearLongPress();
+    }
+  };
+
   const handleCardClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      if (suppressClearTimerRef.current !== null) {
+        clearTimeout(suppressClearTimerRef.current);
+        suppressClearTimerRef.current = null;
+      }
+      e.preventDefault();
+      return;
+    }
+    if (mobileSelectMode) {
+      e.preventDefault();
+      onFocusTask(task.id);
+      onToggleSelect(task.id, false);
+      return;
+    }
     if (e.shiftKey) {
       e.preventDefault();
       onFocusTask(task.id);
@@ -117,11 +199,15 @@ export function BoardCard({
   return (
     <article
       className={cardClasses}
-      draggable
+      draggable={!mobileSelectMode}
       data-task-ulid={task.id}
       data-task-id={task.display_id}
       onDragStart={handleDragStart}
       onDragEnd={onDragEndTask}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
     >
       <div className="k-card-main">
         <div className="k-card-top">
@@ -190,6 +276,9 @@ export function BoardCard({
           href={taskHref}
           draggable={false}
           onClick={handleCardClick}
+          onContextMenu={(e) => {
+            if (onLongPressSelect && window.innerWidth <= 640) e.preventDefault();
+          }}
         >
           {task.title}
         </a>

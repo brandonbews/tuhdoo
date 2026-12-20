@@ -86,6 +86,8 @@ export interface PatchTasksOptions {
   onUndo?: (restoredIds: string[]) => void;
 }
 
+export type SseConnectionStatus = "connecting" | "connected" | "disconnected";
+
 export interface StoreSnapshot {
   repos: RepoView[];
   epics: EpicView[];
@@ -99,6 +101,7 @@ export interface StoreSnapshot {
   loaded: boolean;
   error: string | null;
   sseConnected: boolean;
+  sseStatus: SseConnectionStatus;
   authRequired: boolean;
   authReason: string | null;
   hasAuthToken: boolean;
@@ -262,6 +265,7 @@ export class TuhdooStore {
       loaded: false,
       error: null,
       sseConnected: false,
+      sseStatus: "connecting",
       authRequired: false,
       authReason: null,
       hasAuthToken: getStoredAuthToken() !== null,
@@ -373,6 +377,7 @@ export class TuhdooStore {
         loaded: false,
         hasAuthToken: false,
         sseConnected: false,
+        sseStatus: "connecting",
         authRequired: true,
         authReason: hadToken
           ? "Your bearer token was rejected. Enter a valid token to continue."
@@ -406,8 +411,9 @@ export class TuhdooStore {
       onUpdate: (event) => this.handleSseEvent(event),
       onReconnect: () => this.scheduleRefresh("all"),
       onStatus: (connected) => {
-        if (this.snapshot.sseConnected !== connected) {
-          this.emit({ sseConnected: connected });
+        const nextStatus: SseConnectionStatus = connected ? "connected" : "disconnected";
+        if (this.snapshot.sseConnected !== connected || this.snapshot.sseStatus !== nextStatus) {
+          this.emit({ sseConnected: connected, sseStatus: nextStatus });
         }
       },
     });
@@ -1303,6 +1309,7 @@ export class TuhdooStore {
     this.epicAbort = null;
     this.emit({
       sseConnected: false,
+      sseStatus: "connecting",
       hasAuthToken: false,
       authReason: null,
     });

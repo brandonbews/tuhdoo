@@ -97,24 +97,6 @@ export interface TaskDetail extends TaskView {
   notes: Note[];
 }
 
-export type NavTarget =
-  | { kind: "inbox" }
-  | { kind: "active" }
-  | { kind: "epics" }
-  | { kind: "hold" }
-  | { kind: "done" }
-  | { kind: "epic"; epicId: string };
-
-export const STATUS_LABELS: Record<TaskStatus, string> = {
-  inbox: "Inbox",
-  on_hold: "On Hold",
-  ready: "Ready",
-  in_progress: "In Progress",
-  blocked: "Blocked / Waiting",
-  done: "Done",
-  cancelled: "Cancelled",
-};
-
 export const EPIC_STATUSES: EpicStatus[] = ["planned", "active", "paused", "completed"];
 
 export const EPIC_STATUS_LABELS: Record<EpicStatus, string> = {
@@ -132,15 +114,6 @@ export const PRIORITY_LABELS: Record<Priority, string> = {
   2: "Medium",
   3: "Low",
 };
-
-export const EPIC_COLORS = [
-  "#a855f7",
-  "#10b981",
-  "#3b82f6",
-  "#f59e0b",
-  "#ec4899",
-  "#06b6d4",
-];
 
 export const LABEL_COLORS = [
   "#a855f7",
@@ -177,17 +150,4 @@ export function defaultLabelColor(name: string): string {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return LABEL_COLORS[hash % LABEL_COLORS.length];
-}
-
-export function formatRelativeTime(ms: number | null): string {
-  if (!ms) return "never";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 10) return "just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
 }
