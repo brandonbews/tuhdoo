@@ -360,4 +360,63 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
       expect(toasts.some((t) => t.tone === "error" && typeof t.retry === "function")).toBe(true);
     });
   });
+
+  it("non-optimistic text PATCH does not emit unconfirmed draft before server settles", async () => {
+    const t1 = makeTask({ id: "t1", display_id: "SEE-1", title: "Original" });
+    let rejectPatch!: (err: Error) => void;
+    vi.spyOn(api, "patchTask").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectPatch = reject;
+        }),
+    );
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({
+      tasks: [t1],
+      activeTask: asDetail(t1),
+      loaded: true,
+      scope: "seed-repo",
+    });
+
+    const promise = store.patchTask(
+      "t1",
+      { title: "Draft" },
+      { undoable: false, optimistic: false },
+    );
+
+    // Snapshot remains untouched while PATCH is in flight
+    expect(store.getSnapshot().activeTask?.title).toBe("Original");
+
+    rejectPatch(new Error("503 unavailable"));
+    const ok = await promise;
+    expect(ok).toBe(false);
+    expect(store.getSnapshot().activeTask?.title).toBe("Original");
+  });
+
+  it("addTaskNote appends note immediately and respects silent toast option", async () => {
+    const t1 = makeTask({ id: "t1", display_id: "SEE-1" });
+    const note = {
+      id: "n1",
+      entity_id: "t1",
+      actor: "you",
+      is_agent: false,
+      body: "Unblocked",
+      created_at: 5_000,
+    };
+    vi.spyOn(api, "addNote").mockResolvedValueOnce(note);
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({
+      tasks: [t1],
+      activeTask: asDetail(t1),
+      loaded: true,
+      scope: "seed-repo",
+    });
+
+    await store.addTaskNote("t1", { repo: "seed-repo", body: "Unblocked" }, { silent: true });
+    expect(store.getSnapshot().activeTask?.notes).toEqual([note]);
+    expect(store.getSnapshot().tasks[0].latest_note).toEqual(note);
+    expect(store.getSnapshot().toasts).toHaveLength(0);
+  });
 });

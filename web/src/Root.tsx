@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import { AppShell } from "./components/shell/AppShell";
@@ -47,6 +47,8 @@ export function Root() {
     isDevComponentSheetPath(window.location.pathname),
   );
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(currentBrowserUrl()));
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
 
   useEffect(() => {
     setAppearanceState(getAppearance());
@@ -57,17 +59,27 @@ export function Root() {
     if (devSheetActive) return;
     store.setCallbacks({
       onDisplayIdChanged: (repoId, newDisplayId) => {
-        setRoute((cur) => {
-          if (cur.kind !== "task" || cur.repo !== repoId) return cur;
-          const next: NavigableRoute = { ...cur, displayId: newDisplayId };
-          navigateRoute(next, {
-            replace: true,
-            state: readBackgroundUrl(window.history.state)
-              ? { backgroundUrl: readBackgroundUrl(window.history.state)! }
-              : null,
-          });
-          return next;
+        const cur = routeRef.current;
+        if (cur.kind !== "task" || cur.repo !== repoId) return;
+        const next: NavigableRoute = { ...cur, displayId: newDisplayId };
+        const bgUrl = readBackgroundUrl(window.history.state);
+        navigateRoute(next, {
+          replace: true,
+          state: bgUrl ? { backgroundUrl: bgUrl } : null,
         });
+        setRoute(next);
+      },
+      onActiveTaskRemoved: () => {
+        const cur = routeRef.current;
+        if (cur.kind !== "task") return;
+        const bgUrl = readBackgroundUrl(window.history.state);
+        const bgParsed = bgUrl ? parseRoute(bgUrl) : null;
+        const fallback: NavigableRoute =
+          bgParsed && bgParsed.kind !== "not_found" && bgParsed.kind !== "task"
+            ? bgParsed
+            : { kind: "active" };
+        navigateRoute(fallback, { replace: true });
+        setRoute(fallback);
       },
     });
     store.start();
@@ -119,10 +131,10 @@ export function Root() {
   }, [route, store, devSheetActive]);
 
   const handleNavigate = useCallback(
-    (target: NavigableRoute) => {
+    (target: NavigableRoute, options?: { replace?: boolean }) => {
       const isOpeningTask = target.kind === "task" && route.kind !== "task";
       const backgroundUrl = isOpeningTask ? currentBrowserUrl() : readBackgroundUrl(window.history.state);
-      const replace = target.kind === "task" && route.kind === "task";
+      const replace = options?.replace ?? (target.kind === "task" && route.kind === "task");
       navigateRoute(target, {
         replace,
         state: target.kind === "task" && backgroundUrl ? { backgroundUrl } : null,
@@ -213,6 +225,15 @@ export function Root() {
     [store],
   );
 
+  const handleAddTaskNote = useCallback(
+    (
+      taskId: string,
+      body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+      options?: { silent?: boolean },
+    ) => store.addTaskNote(taskId, body, options),
+    [store],
+  );
+
   const handlePushToast = useCallback(
     (message: string) => {
       store.pushToast({ message });
@@ -269,6 +290,7 @@ export function Root() {
       onUpsertLabel={handleUpsertLabel}
       onAttachRepo={handleAttachRepo}
       onPatchRepo={handlePatchRepo}
+      onAddTaskNote={handleAddTaskNote}
       onDismissToast={store.dismissToast}
       onPushToast={handlePushToast}
       onPushErrorToast={handlePushErrorToast}
