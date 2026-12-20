@@ -54,11 +54,17 @@ import { Skeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { LiveTimer } from "./TaskRow";
 
+export interface FocusComposerRequest {
+  taskId: string;
+  seq: number;
+}
+
 export interface TaskDetailController {
   getPendingTextPatch: () => TaskPatchFields;
   markTextFieldsInFlight: (taskId: string, sentPatch: TaskPatchFields, inFlight: boolean) => void;
   markTextFieldsSaved: (taskId: string, sentPatch: TaskPatchFields) => void;
   flushPendingEdits: () => Promise<boolean>;
+  focusComposer: () => void;
 }
 
 export interface TaskDetailProps {
@@ -73,6 +79,8 @@ export interface TaskDetailProps {
   scope: string;
   visualTaskIds: readonly string[];
   overlayResetKey: number;
+  focusComposerRequest?: FocusComposerRequest | null;
+  onFocusComposerHandled?: (seq: number) => void;
   controllerRef: MutableRefObject<TaskDetailController | null>;
   onClose: () => void;
   onToggleFull: () => void;
@@ -118,6 +126,8 @@ export function TaskDetail({
   scope,
   visualTaskIds,
   overlayResetKey,
+  focusComposerRequest = null,
+  onFocusComposerHandled,
   controllerRef,
   onClose,
   onToggleFull,
@@ -153,6 +163,7 @@ export function TaskDetail({
   const descRef = useRef<HTMLTextAreaElement>(null);
   const blockedInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const lastHandledFocusSeqRef = useRef<number>(0);
   const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const carriedInFlightRef = useRef<Set<"title" | "description" | "blocked_reason">>(new Set());
 
@@ -408,9 +419,35 @@ export function TaskDetail({
     return saveTextFields();
   }, [saveTextFields]);
 
+  const focusComposer = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.focus();
+    el.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  useEffect(() => {
+    if (
+      focusComposerRequest &&
+      task &&
+      task.id === focusComposerRequest.taskId &&
+      lastHandledFocusSeqRef.current !== focusComposerRequest.seq
+    ) {
+      lastHandledFocusSeqRef.current = focusComposerRequest.seq;
+      focusComposer();
+      onFocusComposerHandled?.(focusComposerRequest.seq);
+    }
+  }, [focusComposerRequest, task, focusComposer, onFocusComposerHandled]);
+
   useEffect(() => {
     controllerRef.current = task
-      ? { getPendingTextPatch, markTextFieldsInFlight, markTextFieldsSaved, flushPendingEdits }
+      ? {
+          getPendingTextPatch,
+          markTextFieldsInFlight,
+          markTextFieldsSaved,
+          flushPendingEdits,
+          focusComposer,
+        }
       : null;
     return () => {
       controllerRef.current = null;
@@ -422,6 +459,7 @@ export function TaskDetail({
     markTextFieldsInFlight,
     markTextFieldsSaved,
     flushPendingEdits,
+    focusComposer,
   ]);
 
   const repo = useMemo(

@@ -419,4 +419,25 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     expect(store.getSnapshot().tasks[0].latest_note).toEqual(note);
     expect(store.getSnapshot().toasts).toHaveLength(0);
   });
+
+  it("invokes onUndo with restored task IDs when Undo runs", async () => {
+    const initial = makeTask({ id: "t-inbox", display_id: "SEE-9", status: "inbox" });
+    const afterAccept = makeTask({ id: "t-inbox", display_id: "SEE-9", status: "ready" });
+    const afterUndo = makeTask({ id: "t-inbox", display_id: "SEE-9", status: "inbox" });
+
+    vi.spyOn(api, "patchTask")
+      .mockResolvedValueOnce(asDetail(afterAccept))
+      .mockResolvedValueOnce(asDetail(afterUndo));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [initial], loaded: true, scope: "seed-repo" });
+
+    const onUndo = vi.fn();
+    await store.patchTask("t-inbox", { status: "ready" }, { onUndo });
+    expect(onUndo).not.toHaveBeenCalled();
+
+    store.getSnapshot().toasts[0].undo?.();
+    expect(onUndo).toHaveBeenCalledWith(["t-inbox"]);
+    expect(store.getSnapshot().tasks[0].status).toBe("inbox");
+  });
 });

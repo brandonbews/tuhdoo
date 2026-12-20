@@ -68,6 +68,7 @@ export interface PatchTasksOptions {
   errorLabel?: string;
   undoable?: boolean;
   optimistic?: boolean;
+  onUndo?: (restoredIds: string[]) => void;
 }
 
 export interface StoreSnapshot {
@@ -681,7 +682,7 @@ export class TuhdooStore {
             message,
             undo: () => {
               this.dismissToast(undoToastId);
-              void this.executeUndo(succeeded, options.undoMessage);
+              void this.executeUndo(succeeded, options.undoMessage, options.onUndo);
             },
           });
         } else if (options.toastMessage) {
@@ -734,6 +735,7 @@ export class TuhdooStore {
   private async executeUndo(
     items: Array<{ before: TaskView; after: TaskView; patch: TaskPatchFields }>,
     undoMessage?: string,
+    onUndo?: (restoredIds: string[]) => void,
   ): Promise<void> {
     const plan = items.map(({ before, after, patch }) => {
       const current = this.findTaskById(before.id) ?? after;
@@ -749,6 +751,7 @@ export class TuhdooStore {
       );
     }
     this.replaceTasksInSnapshot(optimisticMap);
+    onUndo?.(plan.map((item) => item.before.id));
 
     this.pauseInFlightRefreshForWrite();
     this.pendingWrites++;
@@ -814,7 +817,7 @@ export class TuhdooStore {
             tone: "error",
             retry: () => {
               this.dismissToast(errToastId);
-              void this.executeUndo(retryItems, undoMessage);
+              void this.executeUndo(retryItems, undoMessage, onUndo);
             },
           });
         }

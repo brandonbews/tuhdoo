@@ -146,6 +146,7 @@ export interface PickerProps {
   onClose: () => void;
   width?: number;
   aboveModal?: boolean;
+  restoreFocusTo?: HTMLElement | null;
 }
 
 export function Picker({
@@ -167,6 +168,7 @@ export function Picker({
   onClose,
   width = 256,
   aboveModal = false,
+  restoreFocusTo,
 }: PickerProps) {
   const isPhone = useIsPhone();
   const [query, setQuery] = useState("");
@@ -250,7 +252,7 @@ export function Picker({
     containerRef: dialogRef,
     initialFocusRef: isPhone ? undefined : inputRef,
     skipAutoFocus: isPhone,
-    restoreFocusTo: anchor,
+    restoreFocusTo: restoreFocusTo === undefined ? anchor : restoreFocusTo,
   });
 
   useEffect(() => {

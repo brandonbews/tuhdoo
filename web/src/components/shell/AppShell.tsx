@@ -17,6 +17,7 @@ import {
   readBackgroundUrl,
   type ActiveRoute,
   type AppRoute,
+  type InboxRoute,
   type NavigableRoute,
 } from "../../lib/router";
 import {
@@ -28,8 +29,10 @@ import {
 import type { PatchTasksOptions, StoreSnapshot, TaskPatchFields } from "../../lib/store";
 import {
   BOARD_STATUS_LABELS,
+  getInboxTasks,
   nextBoardColumnStatus,
   selectVisualRange,
+  sortNeedsYouTasks,
   stepVisualFocus,
 } from "../../lib/tasks";
 import {
@@ -80,8 +83,14 @@ import { Kbd } from "../primitives/Kbd";
 import { ToastStack } from "../primitives/ToastStack";
 import { Tooltip } from "../primitives/Tooltip";
 import { BulkActionBar } from "../tasks/BulkActionBar";
-import { TaskDetail, type TaskDetailController } from "../tasks/TaskDetail";
+import {
+  TaskDetail,
+  type FocusComposerRequest,
+  type TaskDetailController,
+} from "../tasks/TaskDetail";
 import { ActiveView } from "../views/ActiveView";
+import { InboxView } from "../views/InboxView";
+import { NowView } from "../views/NowView";
 import { Sidebar } from "./Sidebar";
 
 const ALL_STATUSES: readonly TaskStatus[] = [
@@ -98,6 +107,7 @@ interface TaskPickerState {
   field: "status" | "priority" | "epic" | "labels";
   taskIds: string[];
   anchor: HTMLElement | null;
+  fromKeyboard?: boolean;
 }
 
 interface BlockedPromptState {
@@ -251,9 +261,7 @@ function routeHeading(route: AppRoute, store: StoreSnapshot): string {
 
 function routeQueryBadges(route: AppRoute): Array<{ key: string; value: string }> {
   const chips: Array<{ key: string; value: string }> = [];
-  if (route.kind === "inbox" && route.view) {
-    chips.push({ key: "view", value: route.view });
-  } else if (route.kind === "epics") {
+  if (route.kind === "epics") {
     if (route.status) chips.push({ key: "status", value: route.status });
     if (route.q) chips.push({ key: "q", value: route.q });
   } else if ((route.kind === "hold" || route.kind === "done") && route.q) {
@@ -307,6 +315,10 @@ export function AppShell({
   const [activeTaskIds, setActiveTaskIds] = useState<string[]>([]);
   const [bgRouteTick, setBgRouteTick] = useState(0);
   const [overlayResetKey, setOverlayResetKey] = useState(0);
+  const [focusComposerRequest, setFocusComposerRequest] = useState<FocusComposerRequest | null>(
+    null,
+  );
+  const focusComposerSeqRef = useRef(0);
 
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [dragSplitWidth, setDragSplitWidth] = useState<number | null>(null);
@@ -371,6 +383,17 @@ export function AppShell({
     mainViewRoute.kind === "active"
       ? (mainViewRoute.layout ?? uiPrefs.activeLayout)
       : uiPrefs.activeLayout;
+  const effectiveInboxLayout =
+    mainViewRoute.kind === "inbox"
+      ? (mainViewRoute.view ?? uiPrefs.inboxLayout)
+      : uiPrefs.inboxLayout;
+  const supportsVisualList =
+    mainViewRoute.kind === "active" ||
+    mainViewRoute.kind === "now" ||
+    mainViewRoute.kind === "inbox";
+  const supportsSelection =
+    mainViewRoute.kind === "active" ||
+    (mainViewRoute.kind === "inbox" && effectiveInboxLayout === "list");
 
   const explicitRepo =
     "repo" in mainViewRoute && mainViewRoute.kind !== "task" ? mainViewRoute.repo : undefined;
@@ -389,18 +412,26 @@ export function AppShell({
     setFocusedTaskId(null);
   }, [store.scope, mainViewRoute.kind]);
 
-  // Clear visual/active task lists when leaving Active view.
+  // Clear visual/active task lists when leaving views that report them.
   useEffect(() => {
-    if (mainViewRoute.kind !== "active") {
+    if (!supportsVisualList) {
       setVisualTaskIds([]);
       setActiveTaskIds([]);
     }
-  }, [mainViewRoute.kind]);
+  }, [supportsVisualList]);
 
-  // Prune selected IDs against tasks still visible in the current Active view.
+  // Clear selection when entering a mode that does not support bulk selection.
   useEffect(() => {
-    if (selectedIds.size === 0) return;
-    const valid = new Set(mainViewRoute.kind === "active" ? activeTaskIds : []);
+    if (!supportsSelection) {
+      setSelectedIds(new Set());
+      selectionAnchorRef.current = null;
+    }
+  }, [supportsSelection]);
+
+  // Prune selected IDs against tasks still visible in the current selectable view.
+  useEffect(() => {
+    if (selectedIds.size === 0 || !supportsSelection) return;
+    const valid = new Set(activeTaskIds);
     let changed = false;
     const next = new Set<string>();
     for (const id of selectedIds) {
@@ -413,16 +444,24 @@ export function AppShell({
         selectionAnchorRef.current = null;
       }
     }
-  }, [mainViewRoute.kind, activeTaskIds, selectedIds]);
+  }, [supportsSelection, activeTaskIds, selectedIds]);
 
-  // Prune focusedTaskId when it is no longer in visualTaskIds (unless currently open).
+  // Prune focusedTaskId when it is no longer in visualTaskIds on Active or Now (unless open).
+  // InboxView synchronizes focus directly against live inbox items to preserve Undo refocus.
   useEffect(() => {
-    if (mainViewRoute.kind !== "active" || !focusedTaskId) return;
+    if ((mainViewRoute.kind !== "active" && mainViewRoute.kind !== "now") || !focusedTaskId) return;
     if (openTask?.id === focusedTaskId) return;
     if (!visualTaskIds.includes(focusedTaskId)) {
       setFocusedTaskId(null);
     }
   }, [mainViewRoute.kind, focusedTaskId, visualTaskIds, openTask?.id]);
+
+  // Clear pending composer focus request once no task route is open.
+  useEffect(() => {
+    if (route.kind !== "task") {
+      setFocusComposerRequest(null);
+    }
+  }, [route.kind]);
 
   // Keep focusedTaskId synced when opening a task directly.
   useEffect(() => {
@@ -576,6 +615,7 @@ export function AppShell({
 
   const handleOpenTask = useCallback(
     (task: TaskView, full: boolean) => {
+      setFocusComposerRequest(null);
       void navigateGuarded({
         kind: "task",
         repo: task.repo_id,
@@ -597,6 +637,47 @@ export function AppShell({
       onNavigate(nextActive, options);
     },
     [route, onNavigate],
+  );
+
+  const handleUpdateInboxRoute = useCallback(
+    (nextInbox: InboxRoute, options?: { replace?: boolean }) => {
+      if (route.kind === "task" && !route.full) {
+        const nextBgUrl = formatRoute(nextInbox);
+        window.history.replaceState({ backgroundUrl: nextBgUrl }, "", currentBrowserUrl());
+        setBgRouteTick((n) => n + 1);
+        return;
+      }
+      onNavigate(nextInbox, options);
+    },
+    [route, onNavigate],
+  );
+
+  const handleFocusComposerHandled = useCallback((seq: number) => {
+    setFocusComposerRequest((cur) => (cur?.seq === seq ? null : cur));
+  }, []);
+
+  const handleAnswerTask = useCallback(
+    (task: TaskView) => {
+      focusComposerSeqRef.current += 1;
+      const seq = focusComposerSeqRef.current;
+      setFocusComposerRequest({ taskId: task.id, seq });
+      setFocusedTaskId(task.id);
+      if (route.kind === "task" && openTask?.id === task.id) {
+        taskDetailControllerRef.current?.focusComposer();
+        return;
+      }
+      void navigateGuarded({
+        kind: "task",
+        repo: task.repo_id,
+        displayId: task.display_id,
+        full: false,
+      }).then((moved) => {
+        if (!moved) {
+          setFocusComposerRequest((cur) => (cur?.seq === seq ? null : cur));
+        }
+      });
+    },
+    [route.kind, openTask?.id, navigateGuarded],
   );
 
   const handleToggleSelect = useCallback(
@@ -622,9 +703,14 @@ export function AppShell({
       taskIds: string[],
       status: TaskStatus,
       anchor: HTMLElement | null = null,
+      options?: { nextFocusId?: string | null; onUndoFocusId?: string },
     ) => {
       const targets = findTasks(taskIds);
       if (targets.length === 0) return;
+
+      const onUndo = options?.onUndoFocusId
+        ? () => setFocusedTaskId(options.onUndoFocusId!)
+        : undefined;
 
       if (status === "blocked") {
         setBlockedPrompt({ tasks: targets, anchor });
@@ -649,7 +735,10 @@ export function AppShell({
             danger: false,
             onConfirm: async () => {
               setConfirmPrompt(null);
-              await patchTasksWithPendingText(
+              if (options?.nextFocusId !== undefined) {
+                setFocusedTaskId(options.nextFocusId);
+              }
+              const ok = await patchTasksWithPendingText(
                 targets.map((t) => t.id),
                 () => ({
                   status,
@@ -659,12 +748,20 @@ export function AppShell({
                 {
                   toastMessage: `Moved ${describeTasks(targets)} to ${destLabel}`,
                   undoMessage: `Restored ${describeTasks(targets)}`,
+                  onUndo,
                 },
               );
+              if (!ok && options?.onUndoFocusId) {
+                setFocusedTaskId(options.onUndoFocusId);
+              }
             },
           });
           return;
         }
+      }
+
+      if (options?.nextFocusId !== undefined) {
+        setFocusedTaskId(options.nextFocusId);
       }
 
       const destLabel = BOARD_STATUS_LABELS[status];
@@ -674,10 +771,45 @@ export function AppShell({
         {
           toastMessage: `Moved ${describeTasks(targets)} to ${destLabel}`,
           undoMessage: `Restored ${describeTasks(targets)}`,
+          onUndo,
         },
-      );
+      ).then((ok) => {
+        if (!ok && options?.onUndoFocusId) {
+          setFocusedTaskId(options.onUndoFocusId);
+        }
+      });
     },
     [findTasks, patchTasksWithPendingText],
+  );
+
+  const handleTriageAccept = useCallback(
+    (task: TaskView, nextFocusId: string | null, anchor: HTMLElement | null) => {
+      applyStatusChange([task.id], "ready", anchor, {
+        nextFocusId,
+        onUndoFocusId: task.id,
+      });
+    },
+    [applyStatusChange],
+  );
+
+  const handleTriageHold = useCallback(
+    (task: TaskView, nextFocusId: string | null, anchor: HTMLElement | null) => {
+      applyStatusChange([task.id], "on_hold", anchor, {
+        nextFocusId,
+        onUndoFocusId: task.id,
+      });
+    },
+    [applyStatusChange],
+  );
+
+  const handleTriageSetPriority = useCallback(
+    (task: TaskView, priority: Priority) => {
+      void patchTasksWithPendingText([task.id], () => ({ priority }), {
+        toastMessage: `Set priority to ${PRIORITY_LABELS[priority]} on ${task.display_id}`,
+        undoMessage: `Restored priority on ${task.display_id}`,
+      });
+    },
+    [patchTasksWithPendingText],
   );
 
   const handleReleaseClaim = useCallback(
@@ -929,6 +1061,10 @@ export function AppShell({
             !isFullTask &&
             mainViewRoute.kind === "active" &&
             effectiveActiveLayout === "board",
+          isInboxStack:
+            !isFullTask &&
+            mainViewRoute.kind === "inbox" &&
+            effectiveInboxLayout === "stack",
           isEditable: isEditableElement(e.target),
           modalOpen: anyModalOpen || (!anyPopoverOpen && domOverlayOpen),
           popoverOpen: anyPopoverOpen,
@@ -1077,9 +1213,11 @@ export function AppShell({
           break;
         }
         case "toggle_select_focused":
-          e.preventDefault();
-          clearChord();
-          handleToggleSelect(action.taskId, false);
+          if (supportsSelection) {
+            e.preventDefault();
+            clearChord();
+            handleToggleSelect(action.taskId, false);
+          }
           break;
         case "move_board_column": {
           const task = findTasks([action.taskId])[0];
@@ -1096,7 +1234,50 @@ export function AppShell({
           e.preventDefault();
           clearChord();
           const anchor = resolvePickerAnchor(action.source, action.targetIds, action.field);
-          setTaskPicker({ field: action.field, taskIds: action.targetIds, anchor });
+          setTaskPicker({
+            field: action.field,
+            taskIds: action.targetIds,
+            anchor,
+            fromKeyboard: true,
+          });
+          break;
+        }
+        case "answer_needs_you": {
+          const primary = sortNeedsYouTasks(store.tasks)[0];
+          if (primary) {
+            e.preventDefault();
+            clearChord();
+            handleAnswerTask(primary);
+          }
+          break;
+        }
+        case "inbox_accept":
+        case "inbox_hold": {
+          const items = getInboxTasks(store.tasks);
+          if (items.length === 0) break;
+          const foundIdx = focusedTaskId ? items.findIndex((t) => t.id === focusedTaskId) : -1;
+          const curIdx = foundIdx >= 0 ? foundIdx : 0;
+          const target = items[curIdx];
+          if (!target) break;
+          e.preventDefault();
+          clearChord();
+          const nextId = items[curIdx + 1]?.id ?? items[curIdx - 1]?.id ?? null;
+          if (action.type === "inbox_accept") {
+            handleTriageAccept(target, nextId, null);
+          } else {
+            handleTriageHold(target, nextId, null);
+          }
+          break;
+        }
+        case "inbox_set_priority": {
+          const items = getInboxTasks(store.tasks);
+          if (items.length === 0) break;
+          const foundIdx = focusedTaskId ? items.findIndex((t) => t.id === focusedTaskId) : -1;
+          const target = items[foundIdx >= 0 ? foundIdx : 0];
+          if (!target) break;
+          e.preventDefault();
+          clearChord();
+          handleTriageSetPriority(target, action.priority);
           break;
         }
         default:
@@ -1107,12 +1288,15 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     store.authRequired,
+    store.tasks,
     route,
     backgroundRoute.kind,
     mainViewRoute.kind,
     isSplitTask,
     isFullTask,
     effectiveActiveLayout,
+    effectiveInboxLayout,
+    supportsSelection,
     anyModalOpen,
     anyPopoverOpen,
     hasRepos,
@@ -1131,6 +1315,10 @@ export function AppShell({
     handleStepTask,
     findTasks,
     handleOpenTask,
+    handleAnswerTask,
+    handleTriageAccept,
+    handleTriageHold,
+    handleTriageSetPriority,
     handleToggleSelect,
     applyStatusChange,
   ]);
@@ -1147,10 +1335,7 @@ export function AppShell({
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
 
-  const liveCount = store.tasks.filter((t) => t.active_agent && t.status !== "blocked").length;
-  const blockedCount = store.tasks.filter((t) => t.status === "blocked").length;
   const inboxCount = store.tasks.filter((t) => t.status === "inbox").length;
-  const readyCount = store.tasks.filter((t) => t.status === "ready").length;
   const activeCount = store.tasks.filter(
     (t) => t.status === "ready" || t.status === "in_progress" || t.status === "blocked",
   ).length;
@@ -1486,6 +1671,8 @@ export function AppShell({
                 scope={store.scope}
                 visualTaskIds={visualTaskIds}
                 overlayResetKey={overlayResetKey}
+                focusComposerRequest={focusComposerRequest}
+                onFocusComposerHandled={handleFocusComposerHandled}
                 controllerRef={taskDetailControllerRef}
                 onClose={() => void closeTaskPane()}
                 onToggleFull={() => void toggleFullPage()}
@@ -1503,6 +1690,47 @@ export function AppShell({
                 onAddTaskNote={onAddTaskNote}
                 onPostAndMarkReady={handlePostAndMarkReady}
                 onPushErrorToast={onPushErrorToast}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "now" ? (
+              <NowView
+                route={mainViewRoute}
+                store={store}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                onVisualOrderChange={setVisualTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenCapture={() => setCaptureOpen(true)}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onAnswerTask={handleAnswerTask}
+                onMoveStatus={(taskId, nextStatus, anchor) =>
+                  applyStatusChange([taskId], nextStatus, anchor)
+                }
+                onNavigate={(target) => void navigateGuarded(target)}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "inbox" ? (
+              <InboxView
+                route={mainViewRoute}
+                store={store}
+                uiPrefs={uiPrefs}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                selectedIds={selectedIds}
+                onUpdateRoute={handleUpdateInboxRoute}
+                onUpdateUiPrefs={updateUiPrefs}
+                onVisualOrderChange={setVisualTaskIds}
+                onActiveTaskIdsChange={setActiveTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenCapture={() => setCaptureOpen(true)}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onStepStack={handleStepTask}
+                onToggleSelect={handleToggleSelect}
+                onTriageAccept={handleTriageAccept}
+                onTriageHold={handleTriageHold}
+                onTriageSetPriority={handleTriageSetPriority}
+                onOpenPicker={handleOpenTaskPicker}
+                onNavigate={(target) => void navigateGuarded(target)}
               />
             ) : !isFirstRunEmpty && mainViewRoute.kind === "active" ? (
               <ActiveView
@@ -1558,21 +1786,6 @@ export function AppShell({
                       ) : (
                         <span className="vh-sub">· All repos</span>
                       ))}
-                    {!isFirstRunEmpty && mainViewRoute.kind === "now" && store.loaded && (
-                      <div className="kpi-strip">
-                        {liveCount > 0 && (
-                          <span className="kpi-pill is-live">
-                            <span className="live-dot" aria-hidden="true" />
-                            {liveCount} working
-                          </span>
-                        )}
-                        {blockedCount > 0 && (
-                          <span className="kpi-pill is-warn">{blockedCount} need you</span>
-                        )}
-                        {inboxCount > 0 && <span className="kpi-pill">{inboxCount} to triage</span>}
-                        <span className="kpi-pill">{readyCount} ready</span>
-                      </div>
-                    )}
                   </div>
                   <div className="vh-right">
                     {!isFirstRunEmpty && (
@@ -1757,6 +1970,8 @@ export function AppShell({
                   scope={store.scope}
                   visualTaskIds={visualTaskIds}
                   overlayResetKey={overlayResetKey}
+                  focusComposerRequest={focusComposerRequest}
+                  onFocusComposerHandled={handleFocusComposerHandled}
                   controllerRef={taskDetailControllerRef}
                   onClose={() => void closeTaskPane()}
                   onToggleFull={() => void toggleFullPage()}
@@ -1781,7 +1996,7 @@ export function AppShell({
         </div>
       </div>
 
-      {!isFullTask && mainViewRoute.kind === "active" && (
+      {!isFullTask && supportsSelection && (
         <BulkActionBar
           selectedCount={selectedIds.size}
           canEditEpic={canBulkEditEpic}
@@ -1864,6 +2079,7 @@ export function AppShell({
         <Picker
           open={Boolean(taskPicker)}
           anchor={taskPicker?.anchor ?? null}
+          restoreFocusTo={taskPicker?.fromKeyboard ? null : undefined}
           title={pickerConfig.title}
           placeholder={pickerConfig.placeholder}
           shortcutHint={pickerConfig.shortcutHint}

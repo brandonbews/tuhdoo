@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
 import { BOARD_STATUS_LABELS } from "../../lib/tasks";
 import { formatElapsed, formatRelativeTime, useSecondTick } from "../../lib/time";
@@ -39,6 +39,7 @@ export interface TaskRowProps {
     anchor: HTMLElement,
   ) => void;
   onNavigate: (route: NavigableRoute) => void;
+  extraActions?: ReactNode;
 }
 
 export function TaskRow({
@@ -55,6 +56,7 @@ export function TaskRow({
   onToggleSelect,
   onOpenPicker,
   onNavigate,
+  extraActions,
 }: TaskRowProps) {
   const taskHref = formatRoute({
     kind: "task",
@@ -212,6 +214,8 @@ export function TaskRow({
             <LiveTimer startedAt={task.active_agent.started_at} className="agent-time" />
           </span>
         )}
+
+        {extraActions}
 
         {visibleProps.age && (
           <span className="row-age">{formatRelativeTime(task.updated_at)}</span>
