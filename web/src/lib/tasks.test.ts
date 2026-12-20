@@ -5,15 +5,19 @@ import {
   UP_NEXT_SHOWN,
   buildBoardColumns,
   buildTaskTimeline,
+  classifyDoneBucket,
   createEditableField,
   deriveNowViewModel,
   filterActiveTasks,
   getAgentsLiveTasks,
   getBoardVisualOrderIds,
   getDoneTodayTasks,
+  getEpicActiveAgents,
   getInboxTasks,
   getListVisualOrderIds,
   getNowVisualOrderIds,
+  groupDoneTasks,
+  groupEpicTasks,
   groupTasks,
   isEditableFieldDirty,
   isSameLocalCalendarDay,
@@ -432,5 +436,98 @@ describe("Now and Inbox derivations", () => {
     expect(dedupModel.live.map((t) => t.id)).toEqual(["claimed-ready"]);
     expect(dedupModel.upNext.map((t) => t.id)).toEqual(["claimed-ready"]);
     expect(getNowVisualOrderIds(dedupModel)).toEqual(["claimed-ready"]);
+  });
+});
+
+describe("Done local-time date grouping", () => {
+  it("groups done and cancelled tasks into Today, This week, and Earlier in local time", () => {
+    const now = new Date(2026, 5, 15, 14, 30, 0).getTime();
+    const todayEarly = new Date(2026, 5, 15, 0, 5, 0).getTime();
+    const todayRecent = new Date(2026, 5, 15, 14, 0, 0).getTime();
+    const yesterday = new Date(2026, 5, 14, 23, 55, 0).getTime();
+    const sevenDaysAgoStart = new Date(2026, 5, 8, 0, 0, 0).getTime();
+    const eightDaysAgo = new Date(2026, 5, 7, 23, 59, 59).getTime();
+
+    expect(classifyDoneBucket(todayEarly, now)).toBe("today");
+    expect(classifyDoneBucket(todayRecent, now)).toBe("today");
+    expect(classifyDoneBucket(yesterday, now)).toBe("week");
+    expect(classifyDoneBucket(sevenDaysAgoStart, now)).toBe("week");
+    expect(classifyDoneBucket(eightDaysAgo, now)).toBe("earlier");
+    expect(classifyDoneBucket(null, now)).toBe("earlier");
+
+    const tasks = [
+      makeTask({ id: "open", status: "ready", closed_at: todayRecent }),
+      makeTask({ id: "t-early", status: "done", closed_at: todayEarly }),
+      makeTask({ id: "t-recent", status: "cancelled", closed_at: todayRecent }),
+      makeTask({ id: "w-yest", status: "done", closed_at: yesterday }),
+      makeTask({ id: "w-edge", status: "done", closed_at: sevenDaysAgoStart }),
+      makeTask({ id: "e-old", status: "done", closed_at: eightDaysAgo }),
+      makeTask({ id: "e-null", status: "done", closed_at: null, updated_at: 999 }),
+    ];
+
+    const groups = groupDoneTasks(tasks, now);
+    expect(groups.map((g) => g.label)).toEqual(["Today", "This week", "Earlier"]);
+    expect(groups[0].items.map((t) => t.id)).toEqual(["t-recent", "t-early"]);
+    expect(groups[1].items.map((t) => t.id)).toEqual(["w-yest", "w-edge"]);
+    expect(groups[2].items.map((t) => t.id)).toEqual(["e-old", "e-null"]);
+  });
+
+  it("omits empty date buckets", () => {
+    const now = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    const groups = groupDoneTasks(
+      [makeTask({ id: "only-today", status: "done", closed_at: now - 1000 })],
+      now,
+    );
+    expect(groups.map((g) => g.label)).toEqual(["Today"]);
+    expect(groups[0].items.map((t) => t.id)).toEqual(["only-today"]);
+  });
+});
+
+describe("epic active agent derivation and task grouping", () => {
+  it("derives active agents exclusively from child tasks active_agent claims", () => {
+    const tasks = [
+      makeTask({
+        id: "t1",
+        epic_id: "epic-a",
+        status: "in_progress",
+        active_agent: { name: "claude-2", machine: "box", started_at: 2000 },
+      }),
+      makeTask({
+        id: "t2",
+        epic_id: "epic-a",
+        status: "ready",
+        active_agent: null,
+      }),
+      makeTask({
+        id: "t3",
+        epic_id: "epic-a",
+        status: "blocked",
+        active_agent: { name: "claude-1", machine: "mac", started_at: 1000 },
+      }),
+      makeTask({
+        id: "t4",
+        epic_id: "epic-b",
+        status: "in_progress",
+        active_agent: { name: "other-agent", machine: "srv", started_at: 500 },
+      }),
+    ];
+
+    const agentsA = getEpicActiveAgents("epic-a", tasks);
+    expect(agentsA.map((t) => [t.id, t.active_agent?.name])).toEqual([
+      ["t3", "claude-1"],
+      ["t1", "claude-2"],
+    ]);
+
+    expect(getEpicActiveAgents("epic-c", tasks)).toEqual([]);
+  });
+
+  it("groups epic child tasks by status in visual priority order", () => {
+    const groups = groupEpicTasks([
+      makeTask({ id: "d1", status: "done", priority: 1 }),
+      makeTask({ id: "r1", status: "ready", priority: 2 }),
+      makeTask({ id: "p1", status: "in_progress", priority: 0 }),
+      makeTask({ id: "b1", status: "blocked", priority: 1 }),
+    ]);
+    expect(groups.map((g) => g.status)).toEqual(["in_progress", "blocked", "ready", "done"]);
   });
 });

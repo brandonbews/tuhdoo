@@ -1,6 +1,7 @@
 import type {
   ActiveAgent,
   EpicDetail,
+  EpicStatus,
   EpicView,
   LabelView,
   Note,
@@ -60,6 +61,20 @@ export interface TaskPatchFields {
   active_agent?: ActiveAgent | null;
   expected_status?: TaskStatus;
   expected_active_agent?: string | null;
+}
+
+export interface EpicPatchFields {
+  title?: string;
+  description?: string;
+  status?: EpicStatus;
+  priority?: Priority | null;
+  color?: string | null;
+}
+
+export interface PatchEpicOptions {
+  toastMessage?: string;
+  errorLabel?: string;
+  optimistic?: boolean;
 }
 
 export interface PatchTasksOptions {
@@ -347,6 +362,15 @@ export class TuhdooStore {
       this.epicAbort?.abort();
       this.epicAbort = null;
       this.emit({
+        repos: [],
+        epics: [],
+        labels: [],
+        tasks: [],
+        activeTask: null,
+        activeTaskNotFound: false,
+        activeEpic: null,
+        activeEpicNotFound: false,
+        loaded: false,
         hasAuthToken: false,
         sseConnected: false,
         authRequired: true,
@@ -869,28 +893,183 @@ export class TuhdooStore {
   async upsertLabel(body: { repo: string; name: string; color?: string }): Promise<LabelView> {
     const label = await api.upsertLabel(body);
     const matchesScope = this.snapshot.scope === "all" || this.snapshot.scope === label.repo_id;
+    let nextLabels = this.snapshot.labels;
     if (matchesScope) {
       const exists = this.snapshot.labels.some(
         (l) => l.repo_id === label.repo_id && l.name === label.name,
       );
-      const nextLabels = exists
+      nextLabels = exists
         ? this.snapshot.labels.map((l) =>
             l.repo_id === label.repo_id && l.name === label.name ? label : l,
           )
         : [...this.snapshot.labels, label];
-      this.emit({ labels: nextLabels });
     }
+    const nextRepos = this.snapshot.repos.map((r) => {
+      if (r.id !== label.repo_id) return r;
+      const existsInRepo = r.labels.some((l) => l.name === label.name);
+      return {
+        ...r,
+        labels: existsInRepo
+          ? r.labels.map((l) => (l.name === label.name ? label : l))
+          : [...r.labels, label],
+      };
+    });
+    this.emit({ labels: nextLabels, repos: nextRepos });
     this.scheduleRefresh("all");
     return label;
   }
 
   async deleteLabel(repoId: string, name: string): Promise<void> {
     await api.deleteLabel(repoId, name);
+    const nextRepos = this.snapshot.repos.map((r) =>
+      r.id === repoId ? { ...r, labels: r.labels.filter((l) => l.name !== name) } : r,
+    );
+    const nextTasks = this.snapshot.tasks.map((t) =>
+      t.repo_id === repoId && t.labels.includes(name)
+        ? { ...t, labels: t.labels.filter((l) => l !== name) }
+        : t,
+    );
     this.emit({
       labels: this.snapshot.labels.filter((l) => !(l.repo_id === repoId && l.name === name)),
+      repos: nextRepos,
+      tasks: nextTasks,
     });
     this.pushToast({ message: `Deleted label ${name}` });
     this.scheduleRefresh("all");
+  }
+
+  async createEpic(body: {
+    repo: string;
+    title: string;
+    description?: string;
+    status?: EpicStatus;
+    priority?: Priority | null;
+    color?: string | null;
+  }): Promise<EpicView> {
+    const created = await api.createEpic(body);
+    const exists = this.snapshot.epics.some((e) => e.id === created.id);
+    const nextEpics = exists
+      ? this.snapshot.epics.map((e) => (e.id === created.id ? created : e))
+      : [created, ...this.snapshot.epics];
+    this.emit({ epics: nextEpics });
+    this.pushToast({ message: `Created epic “${created.title}”` });
+    this.scheduleRefresh("lists");
+    return created;
+  }
+
+  async patchEpic(
+    epicId: string,
+    repoId: string,
+    patch: EpicPatchFields,
+    options: PatchEpicOptions = {},
+  ): Promise<boolean> {
+    const prevEpic =
+      this.snapshot.activeEpic?.id === epicId
+        ? this.snapshot.activeEpic
+        : this.snapshot.epics.find((e) => e.id === epicId) ?? null;
+
+    if (options.optimistic !== false && prevEpic) {
+      const optimisticView: EpicView = {
+        ...prevEpic,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.color !== undefined ? { color: patch.color } : {}),
+        updated_at: Date.now(),
+      };
+      this.applyEpicViewUpdate(optimisticView);
+    }
+
+    this.pauseInFlightRefreshForWrite();
+    this.pendingWrites++;
+    try {
+      const updated = await api.patchEpic(epicId, { repo: repoId, ...patch });
+      this.applyEpicViewUpdate(updated);
+      if (options.toastMessage) {
+        this.pushToast({ message: options.toastMessage });
+      }
+      return true;
+    } catch (err) {
+      if (options.optimistic !== false && prevEpic) {
+        this.applyEpicViewUpdate(prevEpic);
+      }
+      if (!(err instanceof ApiError && err.status === 401)) {
+        const detail = err instanceof Error ? err.message : String(err);
+        let errToastId = 0;
+        errToastId = this.pushToast({
+          message: options.errorLabel ?? "Couldn't update epic",
+          subtext: detail,
+          tone: "error",
+          retry: () => {
+            this.dismissToast(errToastId);
+            void this.patchEpic(epicId, repoId, patch, options);
+          },
+        });
+      }
+      return false;
+    } finally {
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      if (this.pendingWrites === 0) {
+        this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, "lists");
+        this.flushDeferredRefresh();
+      }
+    }
+  }
+
+  private applyEpicViewUpdate(updated: EpicView): void {
+    const exists = this.snapshot.epics.some((e) => e.id === updated.id);
+    const nextEpics = exists
+      ? this.snapshot.epics.map((e) => (e.id === updated.id ? updated : e))
+      : [updated, ...this.snapshot.epics];
+    const curActive = this.snapshot.activeEpic;
+    const nextActiveEpic: EpicDetail | null =
+      curActive && curActive.id === updated.id
+        ? {
+            ...updated,
+            notes: curActive.notes,
+            tasks: curActive.tasks.map((t) => ({
+              ...t,
+              epic_title: updated.title,
+              epic_color: updated.color,
+            })),
+          }
+        : curActive;
+    const nextTasks = this.snapshot.tasks.map((t) =>
+      t.epic_id === updated.id
+        ? { ...t, epic_title: updated.title, epic_color: updated.color }
+        : t,
+    );
+    this.emit({
+      epics: nextEpics,
+      activeEpic: nextActiveEpic,
+      tasks: nextTasks,
+    });
+  }
+
+  async addEpicNote(
+    epicId: string,
+    body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+    options?: { silent?: boolean },
+  ): Promise<Note> {
+    const note = await api.addEpicNote(epicId, body);
+    const curActive = this.snapshot.activeEpic;
+    if (curActive && curActive.id === epicId) {
+      const alreadyPresent = curActive.notes.some((n) => n.id === note.id);
+      const nextNotes = alreadyPresent ? curActive.notes : [...curActive.notes, note];
+      this.emit({
+        activeEpic: {
+          ...curActive,
+          notes: nextNotes,
+          updated_at: Math.max(curActive.updated_at, note.created_at),
+        },
+      });
+    }
+    if (!options?.silent) {
+      this.pushToast({ message: "Note posted" });
+    }
+    this.scheduleRefresh("lists");
+    return note;
   }
 
   async attachRepo(path: string): Promise<RepoView> {
@@ -1043,6 +1222,10 @@ export class TuhdooStore {
       return;
     }
 
+    if (this.snapshot.activeEpic?.id !== epicId || this.snapshot.activeEpicNotFound) {
+      this.emit({ activeEpic: null, activeEpicNotFound: false });
+    }
+
     if (this.snapshot.authRequired) return;
 
     const controller = new AbortController();
@@ -1118,23 +1301,15 @@ export class TuhdooStore {
     this.taskAbort = null;
     this.epicAbort?.abort();
     this.epicAbort = null;
-    setActiveRepoColor(null);
     this.emit({
-      repos: [],
-      epics: [],
-      labels: [],
-      tasks: [],
-      activeTask: null,
-      activeTaskNotFound: false,
-      activeEpic: null,
-      activeEpicNotFound: false,
-      loaded: false,
-      error: null,
       sseConnected: false,
       hasAuthToken: false,
-      authRequired: true,
       authReason: null,
     });
+    if (this.started) {
+      this.connectSse();
+      void this.runRefresh("all");
+    }
   }
 
   retryConnection(): void {

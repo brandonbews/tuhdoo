@@ -575,3 +575,94 @@ export function getNowVisualOrderIds(model: NowViewModel): string[] {
   }
   return ids;
 }
+
+export type DoneBucketKey = "today" | "week" | "earlier";
+
+export function classifyDoneBucket(closedAt: number | null, now: number = Date.now()): DoneBucketKey {
+  if (closedAt === null || !Number.isFinite(closedAt)) {
+    return "earlier";
+  }
+  const nowDate = new Date(now);
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime();
+  const startOfTomorrow = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() + 1,
+  ).getTime();
+  if (closedAt >= startOfToday && closedAt < startOfTomorrow) {
+    return "today";
+  }
+  const startOfWeek = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() - 7,
+  ).getTime();
+  if (closedAt >= startOfWeek && closedAt < startOfToday) {
+    return "week";
+  }
+  return "earlier";
+}
+
+export function groupDoneTasks(
+  tasks: readonly TaskView[],
+  now: number = Date.now(),
+): TaskGroup[] {
+  const closed = tasks
+    .filter((t) => t.status === "done" || t.status === "cancelled")
+    .sort((a, b) => {
+      const aClosed = a.closed_at ?? 0;
+      const bClosed = b.closed_at ?? 0;
+      if (bClosed !== aClosed) return bClosed - aClosed;
+      if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
+      return b.id.localeCompare(a.id);
+    });
+
+  const buckets: Record<DoneBucketKey, TaskView[]> = {
+    today: [],
+    week: [],
+    earlier: [],
+  };
+  for (const task of closed) {
+    buckets[classifyDoneBucket(task.closed_at, now)].push(task);
+  }
+
+  const order: ReadonlyArray<{ key: DoneBucketKey; label: string }> = [
+    { key: "today", label: "Today" },
+    { key: "week", label: "This week" },
+    { key: "earlier", label: "Earlier" },
+  ];
+
+  const out: TaskGroup[] = [];
+  for (const spec of order) {
+    if (buckets[spec.key].length > 0) {
+      out.push({
+        key: `done:${spec.key}`,
+        label: spec.label,
+        items: buckets[spec.key],
+      });
+    }
+  }
+  return out;
+}
+
+export function getEpicActiveAgents(
+  epicId: string,
+  tasks: readonly TaskView[],
+): TaskView[] {
+  return tasks
+    .filter((t) => t.epic_id === epicId && t.active_agent !== null)
+    .sort((a, b) => {
+      const aStart = a.active_agent?.started_at ?? 0;
+      const bStart = b.active_agent?.started_at ?? 0;
+      if (aStart !== bStart) return aStart - bStart;
+      return a.id.localeCompare(b.id);
+    });
+}
+
+export function groupEpicTasks(tasks: readonly TaskView[]): TaskGroup[] {
+  return groupTasks(sortTasks(tasks, "priority"), "status");
+}

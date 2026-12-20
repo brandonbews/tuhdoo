@@ -158,5 +158,14 @@ describe("renderMarkdown formatting and checkboxes", () => {
     expect(html).not.toContain("Second paragraph");
     expect(html).toContain("<strong>line</strong>");
     expect(html).toContain('rel="noopener noreferrer"');
+
+    const noLinks = toHtml(
+      "Visit [docs](https://tuhdoo.com), ![fig](https://example.com/a.png), or https://example.com",
+      { inline: true, disableLinks: true },
+    );
+    expect(noLinks).not.toContain("<a ");
+    expect(noLinks).toContain("docs");
+    expect(noLinks).toContain("fig");
+    expect(noLinks).toContain("https://example.com");
   });
 });
