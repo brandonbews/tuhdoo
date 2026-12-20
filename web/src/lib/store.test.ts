@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { AUTH_TOKEN_KEY, getStoredAuthToken, parseSseEvent } from "./api";
-import { mergeRefreshLevel } from "./store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TaskDetail, TaskView } from "../types";
+import { AUTH_TOKEN_KEY, ApiError, api, getStoredAuthToken, parseSseEvent } from "./api";
+import { TuhdooStore, buildUndoPatch, mergeRefreshLevel } from "./store";
 
 function createMemoryStorage(options?: { throwOnSet?: boolean }): Storage {
   const map = new Map<string, string>();
@@ -25,6 +26,36 @@ function createMemoryStorage(options?: { throwOnSet?: boolean }): Storage {
       map.set(key, value);
     },
   };
+}
+
+function makeTask(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    repo_id: "seed-repo",
+    id: "01TASK00000000000000000001",
+    seq: 1,
+    display_id: "SEE-1",
+    title: "Test task",
+    description: "",
+    status: "ready",
+    priority: 1,
+    epic_id: null,
+    epic_title: null,
+    epic_color: null,
+    blocked_reason: null,
+    blocked_by: [],
+    labels: ["web"],
+    active_agent: null,
+    created_at: 1_000,
+    updated_at: 2_000,
+    closed_at: null,
+    note_count: 0,
+    latest_note: null,
+    ...overrides,
+  };
+}
+
+function asDetail(task: TaskView): TaskDetail {
+  return { ...task, notes: [] };
 }
 
 describe("mergeRefreshLevel", () => {
@@ -104,5 +135,229 @@ describe("getStoredAuthToken migration", () => {
     expect(getStoredAuthToken()).toBe("secret-456");
     expect(session.getItem(AUTH_TOKEN_KEY)).toBe("secret-456");
     expect(getStoredAuthToken()).toBe("secret-456");
+  });
+});
+
+describe("buildUndoPatch", () => {
+  it("sends previous status, blocked_reason (including null), and expected_status", () => {
+    const before = makeTask({ status: "blocked", blocked_reason: "Waiting on API key" });
+    const after = makeTask({ status: "ready", blocked_reason: null });
+    expect(buildUndoPatch(before, after, { status: "ready" })).toEqual({
+      status: "blocked",
+      blocked_reason: "Waiting on API key",
+      expected_status: "ready",
+    });
+
+    const beforeUnblocked = makeTask({ status: "ready", blocked_reason: null });
+    const afterBlocked = makeTask({ status: "blocked", blocked_reason: "Blocked now" });
+    expect(
+      buildUndoPatch(beforeUnblocked, afterBlocked, {
+        status: "blocked",
+        blocked_reason: "Blocked now",
+      }),
+    ).toEqual({
+      status: "ready",
+      blocked_reason: null,
+      expected_status: "blocked",
+    });
+  });
+
+  it("restores cleared active_agent with expected_active_agent: null", () => {
+    const claim = { name: "claude-1", machine: "mbp", started_at: 123456 };
+    const before = makeTask({ status: "in_progress", active_agent: claim });
+    const after = makeTask({ status: "done", active_agent: null, closed_at: 999999 });
+
+    expect(buildUndoPatch(before, after, { status: "done" })).toEqual({
+      status: "in_progress",
+      blocked_reason: null,
+      expected_status: "done",
+      active_agent: claim,
+      expected_active_agent: null,
+    });
+  });
+});
+
+describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("applies optimistically, replaces with server response, and Undo sends guarded compensating PATCH", async () => {
+    const claim = { name: "agent-a", machine: "box", started_at: 5000 };
+    const initial = makeTask({
+      status: "in_progress",
+      blocked_reason: null,
+      active_agent: claim,
+    });
+    const afterRelease = makeTask({
+      status: "ready",
+      blocked_reason: null,
+      active_agent: null,
+      updated_at: 9000,
+    });
+    const afterUndo = makeTask({
+      status: "in_progress",
+      blocked_reason: null,
+      active_agent: claim,
+      updated_at: 10000,
+    });
+
+    const patchSpy = vi
+      .spyOn(api, "patchTask")
+      .mockResolvedValueOnce(asDetail(afterRelease))
+      .mockResolvedValueOnce(asDetail(afterUndo));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [initial], loaded: true, scope: "seed-repo" });
+
+    const writePromise = store.patchTask(
+      initial.id,
+      { status: "ready", active_agent: null },
+      { toastMessage: "Moved SEE-1 to Ready" },
+    );
+
+    // Optimistic state is applied immediately before PATCH resolves.
+    expect(store.getSnapshot().tasks[0].status).toBe("ready");
+    expect(store.getSnapshot().tasks[0].active_agent).toBeNull();
+
+    const ok = await writePromise;
+    expect(ok).toBe(true);
+    expect(store.getSnapshot().tasks[0].updated_at).toBe(9000);
+    expect(store.getSnapshot().toasts).toHaveLength(1);
+    const toast = store.getSnapshot().toasts[0];
+    expect(toast.tone).toBe("default");
+    expect(toast.undo).toBeTypeOf("function");
+
+    // Trigger Undo and verify guarded compensating PATCH.
+    toast.undo?.();
+    await vi.waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    expect(patchSpy).toHaveBeenNthCalledWith(2, initial.id, {
+      repo: "seed-repo",
+      status: "in_progress",
+      blocked_reason: null,
+      expected_status: "ready",
+      active_agent: claim,
+      expected_active_agent: null,
+    });
+    expect(store.getSnapshot().tasks[0].status).toBe("in_progress");
+    expect(store.getSnapshot().tasks[0].active_agent).toEqual(claim);
+  });
+
+  it("shows conflict toast and writes nothing further when Undo gets 409", async () => {
+    const initial = makeTask({ status: "ready" });
+    const afterMove = makeTask({ status: "done", closed_at: 5000 });
+
+    vi.spyOn(api, "patchTask")
+      .mockResolvedValueOnce(asDetail(afterMove))
+      .mockRejectedValueOnce(new ApiError(409, "status mismatch"));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [initial], loaded: true, scope: "seed-repo" });
+
+    await store.patchTask(initial.id, { status: "done" }, { toastMessage: "Moved SEE-1 to Done" });
+    const undoFn = store.getSnapshot().toasts[0].undo!;
+    undoFn();
+
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().toasts.some((t) => t.message.includes("changed since"))).toBe(true);
+    });
+
+    // Rolled back optimistic undo to server's post-move state.
+    expect(store.getSnapshot().tasks[0].status).toBe("done");
+  });
+
+  it("rolls back optimistic change on failure and shows persistent error toast with Retry", async () => {
+    const initial = makeTask({ status: "ready" });
+    const afterSuccess = makeTask({ status: "in_progress" });
+
+    const patchSpy = vi
+      .spyOn(api, "patchTask")
+      .mockRejectedValueOnce(new Error("Network offline"))
+      .mockResolvedValueOnce(asDetail(afterSuccess));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [initial], loaded: true, scope: "seed-repo" });
+
+    const ok = await store.patchTask(initial.id, { status: "in_progress" });
+    expect(ok).toBe(false);
+    // Rolled back to ready
+    expect(store.getSnapshot().tasks[0].status).toBe("ready");
+
+    const errToast = store.getSnapshot().toasts[0];
+    expect(errToast.tone).toBe("error");
+    expect(errToast.retry).toBeTypeOf("function");
+
+    // Retry resends the PATCH and succeeds
+    errToast.retry?.();
+    await vi.waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().tasks[0].status).toBe("in_progress");
+    });
+  });
+
+  it("bulk partial failure rolls back only failed tasks and Retry resends only failed items", async () => {
+    const t1 = makeTask({ id: "t1", display_id: "SEE-1", status: "ready" });
+    const t2 = makeTask({ id: "t2", display_id: "SEE-2", status: "ready" });
+    const t1Done = makeTask({ id: "t1", display_id: "SEE-1", status: "done" });
+    const t2Done = makeTask({ id: "t2", display_id: "SEE-2", status: "done" });
+
+    const patchSpy = vi
+      .spyOn(api, "patchTask")
+      .mockResolvedValueOnce(asDetail(t1Done))
+      .mockRejectedValueOnce(new Error("503 unavailable"))
+      .mockResolvedValueOnce(asDetail(t2Done));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [t1, t2], loaded: true, scope: "seed-repo" });
+
+    await store.patchTasks(["t1", "t2"], () => ({ status: "done" }));
+
+    // t1 stayed done; t2 rolled back to ready
+    expect(store.getSnapshot().tasks.find((t) => t.id === "t1")?.status).toBe("done");
+    expect(store.getSnapshot().tasks.find((t) => t.id === "t2")?.status).toBe("ready");
+
+    const errToast = store.getSnapshot().toasts[0];
+    expect(errToast.tone).toBe("error");
+    expect(errToast.message).toContain("1 of 2");
+
+    // Retry only resends t2 and uses accurate count instead of original bulk toast message
+    errToast.retry?.();
+    await vi.waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot().tasks.find((t) => t.id === "t2")?.status).toBe("done");
+      expect(store.getSnapshot().toasts).toHaveLength(1);
+    });
+    expect(patchSpy).toHaveBeenNthCalledWith(3, "t2", { repo: "seed-repo", status: "done" });
+    expect(store.getSnapshot().toasts[0].message).toContain("SEE-2");
+  });
+
+  it("bulk undo with mixed 409 conflict and network failure shows both conflict and Retry error toasts", async () => {
+    const t1 = makeTask({ id: "t1", display_id: "SEE-1", status: "ready" });
+    const t2 = makeTask({ id: "t2", display_id: "SEE-2", status: "ready" });
+    const t1Done = makeTask({ id: "t1", display_id: "SEE-1", status: "done" });
+    const t2Done = makeTask({ id: "t2", display_id: "SEE-2", status: "done" });
+
+    vi.spyOn(api, "patchTask")
+      .mockResolvedValueOnce(asDetail(t1Done))
+      .mockResolvedValueOnce(asDetail(t2Done))
+      .mockRejectedValueOnce(new ApiError(409, "conflict"))
+      .mockRejectedValueOnce(new Error("503 unavailable"));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ tasks: [t1, t2], loaded: true, scope: "seed-repo" });
+
+    await store.patchTasks(["t1", "t2"], () => ({ status: "done" }), {
+      toastMessage: "Moved 2 tasks to Done",
+    });
+    store.getSnapshot().toasts[0].undo?.();
+
+    await vi.waitFor(() => {
+      const toasts = store.getSnapshot().toasts;
+      expect(toasts.some((t) => t.message.includes("changed since"))).toBe(true);
+      expect(toasts.some((t) => t.tone === "error" && typeof t.retry === "function")).toBe(true);
+    });
   });
 });

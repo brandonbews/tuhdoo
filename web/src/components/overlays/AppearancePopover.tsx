@@ -7,7 +7,9 @@ import {
   type AppearanceState,
   type PersistedAppearance,
 } from "../../lib/appearance";
-import { CheckIcon } from "../shell/icons";
+import { CheckIcon } from "../primitives/Icons";
+import { SegmentedControl } from "../primitives/SegmentedControl";
+import { useDialogFocus } from "./Picker";
 
 interface AppearancePopoverProps {
   anchor: HTMLElement | null;
@@ -16,11 +18,16 @@ interface AppearancePopoverProps {
   onClose: () => void;
 }
 
-const MODES: readonly { id: AppearanceMode; label: string }[] = [
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
-  { id: "system", label: "System" },
+const MODES: readonly { value: AppearanceMode; label: string }[] = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
 ];
+
+const REPO_TINT_OPTIONS = [
+  { value: "identity", label: "Identity" },
+  { value: "adaptive", label: "Match repo" },
+] as const;
 
 export function AppearancePopover({
   anchor,
@@ -44,13 +51,21 @@ export function AppearancePopover({
     const top =
       spaceAbove >= popRect.height + 6
         ? anchorRect.top - popRect.height - 6
-        : Math.max(margin, Math.min(window.innerHeight - popRect.height - margin, anchorRect.bottom + 6));
+        : Math.max(
+            margin,
+            Math.min(window.innerHeight - popRect.height - margin, anchorRect.bottom + 6),
+          );
     setPos({ top, left });
   }, [anchor]);
 
+  useDialogFocus({
+    open: Boolean(anchor),
+    containerRef: popoverRef,
+    restoreFocusTo: anchor,
+  });
+
   useEffect(() => {
     if (!anchor) return;
-    popoverRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -76,6 +91,7 @@ export function AppearancePopover({
         className="popover appearance-popover"
         tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label="Appearance"
         style={{ top: pos.top, left: pos.left }}
       >
@@ -116,24 +132,13 @@ export function AppearancePopover({
 
           <div className="appearance-group">
             <span className="appearance-label">Repo theme</span>
-            <div className="segmented appearance-segmented" role="group" aria-label="Repo theme">
-              <button
-                type="button"
-                className={appearance.repoTint === "identity" ? "active" : undefined}
-                aria-pressed={appearance.repoTint === "identity"}
-                onClick={() => onUpdate({ repoTint: "identity" })}
-              >
-                Identity
-              </button>
-              <button
-                type="button"
-                className={appearance.repoTint === "adaptive" ? "active" : undefined}
-                aria-pressed={appearance.repoTint === "adaptive"}
-                onClick={() => onUpdate({ repoTint: "adaptive" })}
-              >
-                Match repo
-              </button>
-            </div>
+            <SegmentedControl
+              ariaLabel="Repo theme"
+              fill
+              value={appearance.repoTint}
+              options={REPO_TINT_OPTIONS}
+              onChange={(repoTint) => onUpdate({ repoTint })}
+            />
             <span className="appearance-hint">
               {appearance.repoTint === "adaptive"
                 ? "Tint surfaces & accent to match repo"
@@ -143,19 +148,13 @@ export function AppearancePopover({
 
           <div className="appearance-group">
             <span className="appearance-label">Theme</span>
-            <div className="segmented appearance-segmented" role="group" aria-label="Theme">
-              {MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={appearance.mode === m.id ? "active" : undefined}
-                  aria-pressed={appearance.mode === m.id}
-                  onClick={() => onUpdate({ mode: m.id })}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Theme"
+              fill
+              value={appearance.mode}
+              options={MODES}
+              onChange={(mode) => onUpdate({ mode })}
+            />
           </div>
 
           <div className="appearance-group">
@@ -180,19 +179,13 @@ export function AppearancePopover({
 
           <div className="appearance-group">
             <span className="appearance-label">Density</span>
-            <div className="segmented appearance-segmented" role="group" aria-label="Density">
-              {DENSITIES.map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  className={appearance.density === d.id ? "active" : undefined}
-                  aria-pressed={appearance.density === d.id}
-                  onClick={() => onUpdate({ density: d.id })}
-                >
-                  {d.name}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Density"
+              fill
+              value={appearance.density}
+              options={DENSITIES.map((d) => ({ value: d.id, label: d.name }))}
+              onChange={(density) => onUpdate({ density })}
+            />
           </div>
         </div>
       </div>

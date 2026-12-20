@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import { AppShell } from "./components/shell/AppShell";
@@ -10,6 +10,7 @@ import {
   type PersistedAppearance,
 } from "./lib/appearance";
 import {
+  BASE_PATH,
   currentBrowserUrl,
   navigateRoute,
   parseRoute,
@@ -17,14 +18,34 @@ import {
   type AppRoute,
   type NavigableRoute,
 } from "./lib/router";
-import { TuhdooStore } from "./lib/store";
+import {
+  TuhdooStore,
+  type PatchTasksOptions,
+  type TaskPatchFields,
+} from "./lib/store";
 import { loadUiPrefs } from "./lib/uiPrefs";
+import type { Priority, TaskStatus, TaskView } from "./types";
+
+const DevComponentSheet = import.meta.env.DEV
+  ? lazy(() =>
+      import("./dev/ComponentSheet").then((m) => ({ default: m.ComponentSheet })),
+    )
+  : null;
+
+function isDevComponentSheetPath(pathname: string): boolean {
+  if (!import.meta.env.DEV) return false;
+  const target = `${BASE_PATH}/dev/components`;
+  return pathname === target || pathname === `${target}/`;
+}
 
 export function Root() {
   const [store] = useState(() => new TuhdooStore());
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 
   const [appearance, setAppearanceState] = useState(() => initAppearance());
+  const [devSheetActive, setDevSheetActive] = useState(() =>
+    isDevComponentSheetPath(window.location.pathname),
+  );
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(currentBrowserUrl()));
 
   useEffect(() => {
@@ -33,6 +54,7 @@ export function Root() {
   }, []);
 
   useEffect(() => {
+    if (devSheetActive) return;
     store.setCallbacks({
       onDisplayIdChanged: (repoId, newDisplayId) => {
         setRoute((cur) => {
@@ -50,10 +72,11 @@ export function Root() {
     });
     store.start();
     return () => store.stop();
-  }, [store]);
+  }, [store, devSheetActive]);
 
   useEffect(() => {
     const syncFromBrowser = () => {
+      setDevSheetActive(isDevComponentSheetPath(window.location.pathname));
       setRoute(parseRoute(currentBrowserUrl()));
     };
     window.addEventListener("popstate", syncFromBrowser);
@@ -65,6 +88,7 @@ export function Root() {
   }, []);
 
   useEffect(() => {
+    if (devSheetActive) return;
     if (route.kind === "task") {
       const currentScope = store.getSnapshot().scope;
       if (currentScope !== "all" && currentScope !== route.repo) {
@@ -92,7 +116,7 @@ export function Root() {
         }
       }
     }
-  }, [route, store]);
+  }, [route, store, devSheetActive]);
 
   const handleNavigate = useCallback(
     (target: NavigableRoute) => {
@@ -148,7 +172,66 @@ export function Root() {
     [store],
   );
 
+  const handlePatchTask = useCallback(
+    (taskId: string, patch: TaskPatchFields, options?: PatchTasksOptions) =>
+      store.patchTask(taskId, patch, options),
+    [store],
+  );
+
+  const handlePatchTasks = useCallback(
+    (
+      taskIds: string[],
+      patchFor: (task: TaskView) => TaskPatchFields,
+      options?: PatchTasksOptions,
+    ) => store.patchTasks(taskIds, patchFor, options),
+    [store],
+  );
+
+  const handleCreateTask = useCallback(
+    (body: {
+      repo: string;
+      title: string;
+      description?: string;
+      status?: TaskStatus;
+      priority?: Priority | null;
+      epic_id?: string | null;
+      labels?: string[];
+    }) => store.createTask(body),
+    [store],
+  );
+
+  const handleUpsertLabel = useCallback(
+    (body: { repo: string; name: string; color?: string }) => store.upsertLabel(body),
+    [store],
+  );
+
+  const handleAttachRepo = useCallback((path: string) => store.attachRepo(path), [store]);
+
+  const handlePatchRepo = useCallback(
+    (repoId: string, body: { color?: string | null; ledger_remote?: string | null }) =>
+      store.patchRepo(repoId, body),
+    [store],
+  );
+
+  const handlePushToast = useCallback(
+    (message: string) => {
+      store.pushToast({ message });
+    },
+    [store],
+  );
+
+  const handlePushErrorToast = useCallback(
+    (message: string, subtext?: string) => {
+      store.pushToast({ message, subtext, tone: "error" });
+    },
+    [store],
+  );
+
   useEffect(() => {
+    if (devSheetActive) {
+      document.title = "Component sheet — tuhdoo";
+      return;
+    }
     if (route.kind === "not_found") {
       document.title = "Not found — tuhdoo";
     } else if (route.kind === "task") {
@@ -156,7 +239,18 @@ export function Root() {
     } else {
       document.title = "tuhdoo";
     }
-  }, [route]);
+  }, [route, devSheetActive]);
+
+  if (import.meta.env.DEV && devSheetActive && DevComponentSheet) {
+    return (
+      <Suspense fallback={null}>
+        <DevComponentSheet
+          appearance={appearance}
+          onUpdateAppearance={handleUpdateAppearance}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <AppShell
@@ -169,6 +263,15 @@ export function Root() {
       onRetrySync={handleRetrySync}
       onRetryConnect={handleRetryConnect}
       onSignIn={handleSignIn}
+      onPatchTask={handlePatchTask}
+      onPatchTasks={handlePatchTasks}
+      onCreateTask={handleCreateTask}
+      onUpsertLabel={handleUpsertLabel}
+      onAttachRepo={handleAttachRepo}
+      onPatchRepo={handlePatchRepo}
+      onDismissToast={store.dismissToast}
+      onPushToast={handlePushToast}
+      onPushErrorToast={handlePushErrorToast}
     />
   );
 }

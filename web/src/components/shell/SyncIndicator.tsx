@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { formatRelativeTime, type RepoView } from "../../types";
-import { ChevronIcon } from "./icons";
+import { formatRelativeTime, useSecondTick } from "../../lib/time";
+import type { RepoView } from "../../types";
+import { ChevronIcon } from "../primitives/Icons";
 
 export type RepoSyncState = "failing" | "synced" | "never";
 
@@ -21,6 +21,7 @@ interface SyncIndicatorProps {
   offline: boolean;
   onOpenSync: (anchor: HTMLElement) => void;
   onRetryConnect: () => void;
+  onOpenAttachRepo: () => void;
 }
 
 function pluralRepo(count: number): string {
@@ -33,13 +34,9 @@ export function SyncIndicator({
   offline,
   onOpenSync,
   onRetryConnect,
+  onOpenAttachRepo,
 }: SyncIndicatorProps) {
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const now = useSecondTick();
 
   if (offline) {
     return (
@@ -55,15 +52,14 @@ export function SyncIndicator({
 
   if (repos.length === 0) {
     return (
-      <div className="sync-trigger">
+      <button type="button" className="sync-trigger" onClick={onOpenAttachRepo}>
         <span className="sync-idle-dot" aria-hidden="true" />
         <span className="sync-meta truncate">No repositories</span>
-      </div>
+      </button>
     );
   }
 
-  const scopeRepos =
-    scope === "all" ? repos : repos.filter((r) => r.id === scope);
+  const scopeRepos = scope === "all" ? repos : repos.filter((r) => r.id === scope);
   const singleRepo = scope !== "all" && scopeRepos.length === 1 ? scopeRepos[0] : null;
   const scopeIds = new Set(scopeRepos.map((r) => r.id));
 
@@ -100,7 +96,9 @@ export function SyncIndicator({
         <>
           <span className="sync-ok-dot" aria-hidden="true" />
           <span className="sync-meta truncate">
-            <span className="truncate">Synced {formatRelativeTime(singleRepo.sync.last_synced_at)}</span>
+            <span className="truncate">
+              Synced {formatRelativeTime(singleRepo.sync.last_synced_at, now)}
+            </span>
             {sha && <span className="sync-sha">· {sha}</span>}
           </span>
         </>
