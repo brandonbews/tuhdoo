@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type MouseEvent } from "react";
 import { countMarkdownCheckboxes, renderMarkdown } from "../../lib/markdown";
-import { formatRoute, type NavigableRoute, type NowRoute } from "../../lib/router";
+import { epicRouteFor, formatRoute, type NavigableRoute, type NowRoute } from "../../lib/router";
 import type { StoreSnapshot } from "../../lib/store";
 import { deriveNowViewModel, getNowVisualOrderIds } from "../../lib/tasks";
 import { formatRelativeTime } from "../../lib/time";
@@ -157,7 +157,12 @@ export function NowView({
         <span className="mono">{task.display_id}</span>
         <span className="title truncate">{task.title}</span>
         {options.showEpic && task.epic_title && (
-          <span className="epic-pill">
+          <span
+            className="epic-pill"
+            title={
+              task.epic_display_id ? `${task.epic_display_id} · ${task.epic_title}` : task.epic_title
+            }
+          >
             <span
               className="chip-dot"
               style={{ background: task.epic_color ?? "var(--accent)" }}
@@ -422,9 +427,14 @@ export function NowView({
                   const note = task.latest_note;
                   const checklist = countMarkdownCheckboxes(task.description);
                   const stateCls = taskStateClass(task.id);
-                  const epicHref = task.epic_id
-                    ? formatRoute(withRepo({ kind: "epic", id: task.epic_id }))
+                  const epicTarget = task.epic_id
+                    ? epicRouteFor({
+                        repo_id: task.repo_id,
+                        id: task.epic_id,
+                        display_id: task.epic_display_id,
+                      })
                     : null;
+                  const epicHref = epicTarget ? formatRoute(epicTarget) : null;
 
                   return (
                     <article
@@ -492,11 +502,16 @@ export function NowView({
 
                       <div className="agent-card-foot">
                         <div className="agent-tags">
-                          {task.epic_title && epicHref && (
+                          {task.epic_title && epicHref && epicTarget && (
                             <a
                               className="epic-pill agent-card-interactive"
                               href={epicHref}
-                              onClick={handleLinkClick(withRepo({ kind: "epic", id: task.epic_id! }))}
+                              title={
+                                task.epic_display_id
+                                  ? `${task.epic_display_id} · ${task.epic_title}`
+                                  : task.epic_title
+                              }
+                              onClick={handleLinkClick(epicTarget)}
                             >
                               <span
                                 className="chip-dot"

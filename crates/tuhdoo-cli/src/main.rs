@@ -68,7 +68,7 @@ enum Commands {
         /// Priority 0 (Urgent) through 3 (Low)
         #[arg(long, short = 'p')]
         priority: Option<u8>,
-        /// Epic ULID or title
+        /// Epic ULID, display ID (e.g. TUH-E1), or title
         #[arg(long, short = 'e')]
         epic: Option<String>,
         /// Label(s) to tag the task with (repeatable or comma-separated, e.g. -l human,ops)
@@ -1088,12 +1088,22 @@ async fn resolve_epic_via_http(
     })?;
     let resolved = epics
         .iter()
-        .find(|e| {
-            e["id"].as_str() == Some(needle)
-                || e["title"]
+        .find(|e| e["id"].as_str() == Some(needle))
+        .or_else(|| {
+            epics.iter().find(|e| {
+                e["display_id"]
+                    .as_str()
+                    .map(|d| d.eq_ignore_ascii_case(needle))
+                    .unwrap_or(false)
+            })
+        })
+        .or_else(|| {
+            epics.iter().find(|e| {
+                e["title"]
                     .as_str()
                     .map(|t| t.eq_ignore_ascii_case(needle))
                     .unwrap_or(false)
+            })
         })
         .and_then(|e| e["id"].as_str())
         .map(ToOwned::to_owned)
@@ -1111,10 +1121,16 @@ fn resolve_epic_offline(
     };
     let epics = store.list_epics(Some(repo_id)).map_err(|e| e.to_string())?;
     if let Some(found) = epics
-        .into_iter()
-        .find(|e| e.id == needle || e.title.eq_ignore_ascii_case(needle))
+        .iter()
+        .find(|e| e.id == needle)
+        .or_else(|| {
+            epics
+                .iter()
+                .find(|e| e.display_id.eq_ignore_ascii_case(needle))
+        })
+        .or_else(|| epics.iter().find(|e| e.title.eq_ignore_ascii_case(needle)))
     {
-        return Ok(Some(found.id));
+        return Ok(Some(found.id.clone()));
     }
     Err(format!("epic not found: {needle}"))
 }

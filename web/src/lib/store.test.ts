@@ -39,6 +39,7 @@ function makeTask(overrides: Partial<TaskView> = {}): TaskView {
     status: "ready",
     priority: 1,
     epic_id: null,
+    epic_display_id: null,
     epic_title: null,
     epic_color: null,
     blocked_reason: null,
@@ -445,6 +446,8 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     const epic = {
       repo_id: "seed-repo",
       id: "01EPIC00000000000000000001",
+      seq: 1,
+      display_id: "SEE-E1",
       title: "Initial Epic",
       description: "Spec v1",
       status: "planned" as const,
@@ -504,7 +507,7 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     expect(store.getSnapshot().activeEpic?.notes).toEqual([epicNote]);
   });
 
-  it("createEpic, upsertLabel, deleteLabel, setActiveEpicId reset, and signOut keep store consistent", async () => {
+  it("createEpic, upsertLabel, deleteLabel, setActiveEpicTarget canonicalization, and signOut keep store consistent", async () => {
     const repo = {
       id: "seed-repo",
       name: "seed-repo",
@@ -519,6 +522,8 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     const createdEpic = {
       repo_id: "seed-repo",
       id: "01EPIC00000000000000000002",
+      seq: 2,
+      display_id: "SEE-E2",
       title: "New Epic",
       description: "",
       status: "active" as const,
@@ -531,13 +536,16 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
       active_count: 0,
     };
 
+    const canonicalized: Array<[string, string]> = [];
     vi.spyOn(api, "createEpic").mockResolvedValueOnce(createdEpic);
     const updatedLabel = { repo_id: "seed-repo", name: "web", color: "#ef4444", task_count: 1 };
     vi.spyOn(api, "upsertLabel").mockResolvedValueOnce(updatedLabel);
     vi.spyOn(api, "deleteLabel").mockResolvedValueOnce({ ok: true });
-    vi.spyOn(api, "getEpic").mockReturnValueOnce(new Promise(() => {}));
+    vi.spyOn(api, "getEpic").mockResolvedValueOnce({ ...createdEpic, notes: [], tasks: [] });
 
-    const store = new TuhdooStore();
+    const store = new TuhdooStore({
+      onEpicRouteCanonicalized: (repoId, displayId) => canonicalized.push([repoId, displayId]),
+    });
     store.hydrateForTest({
       repos: [repo],
       labels: repo.labels,
@@ -550,6 +558,7 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
 
     await store.createEpic({ repo: "seed-repo", title: "New Epic", status: "active" });
     expect(store.getSnapshot().epics.map((e) => e.id)).toEqual([createdEpic.id]);
+    expect(store.getSnapshot().toasts.at(-1)?.message).toContain("SEE-E2");
 
     await store.upsertLabel({ repo: "seed-repo", name: "web", color: "#ef4444" });
     expect(store.getSnapshot().labels[0].color).toBe("#ef4444");
@@ -560,9 +569,13 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     expect(store.getSnapshot().repos[0].labels).toEqual([]);
     expect(store.getSnapshot().tasks[0].labels).toEqual([]);
 
-    store.setActiveEpicId(createdEpic.id);
+    // Legacy ULID target resolves and triggers canonical route callback
+    store.setActiveEpicTarget({ id: createdEpic.id });
     expect(store.getSnapshot().activeEpicNotFound).toBe(false);
-    expect(store.getSnapshot().activeEpic).toBeNull();
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().activeEpic?.display_id).toBe("SEE-E2");
+      expect(canonicalized).toEqual([["seed-repo", "SEE-E2"]]);
+    });
 
     store.signOut();
     expect(store.getSnapshot().hasAuthToken).toBe(false);

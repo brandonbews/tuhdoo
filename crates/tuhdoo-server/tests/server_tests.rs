@@ -2484,3 +2484,206 @@ async fn rest_patch_repo_color_and_task_latest_note() {
     assert_eq!(detail["latest_note"], note2);
     assert_eq!(detail["notes"].as_array().unwrap().last().unwrap(), &note2);
 }
+
+#[tokio::test]
+async fn epic_display_ids_work_across_rest_and_mcp() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("pretty-epics");
+    init_git_repo(&repo_dir);
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    let (status, repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": repo_dir.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let repo_id = repo["id"].as_str().unwrap().to_string();
+
+    // REST: create epic -> PRE-E1
+    let (status, epic1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/epics",
+        Some(json!({ "repo": repo_id, "title": "First Epic" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(epic1["seq"], 1);
+    assert_eq!(epic1["display_id"], "PRE-E1");
+    let epic1_ulid = epic1["id"].as_str().unwrap().to_string();
+
+    // REST: GET, PATCH, and POST note via case-insensitive display ID
+    let (status, fetched) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/epics/pre-e1?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["id"], epic1_ulid);
+    assert_eq!(fetched["display_id"], "PRE-E1");
+
+    let (status, patched) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/epics/pre-e1",
+        Some(json!({ "repo": repo_id, "title": "First Epic Updated" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["id"], epic1_ulid);
+    assert_eq!(patched["display_id"], "PRE-E1");
+    assert_eq!(patched["title"], "First Epic Updated");
+
+    let (status, note) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/epics/PRE-E1/notes",
+        Some(json!({ "repo": repo_id, "actor": "you", "body": "REST note via display ID" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(note["entity_id"], epic1_ulid);
+
+    // REST: create task linked via pretty epic ID and filter tasks via pretty epic ID
+    let (status, t1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        Some(json!({
+            "repo": repo_id,
+            "title": "Task on PRE-E1",
+            "status": "ready",
+            "epic_id": "pre-e1"
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(t1["epic_id"], epic1_ulid);
+    assert_eq!(t1["epic_display_id"], "PRE-E1");
+    assert_eq!(t1["display_id"], "PRE-1");
+
+    let (status, filtered) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}&epic_id=pre-e1"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["display_id"], "PRE-1");
+    assert_eq!(filtered[0]["epic_display_id"], "PRE-E1");
+
+    // Nonexistent epic display ID returns 404
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/epics/PRE-E99",
+        Some(json!({ "repo": repo_id, "title": "Nope" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // MCP: create second epic -> PRE-E2, update via pre-e2, add_note via PRE-E2,
+    // create_task & update_task & list_tasks & get_epic using PRE-E2
+    let mcp_call = |id: u64, name: &str, arguments: Value| {
+        let app = app.clone();
+        let name = name.to_string();
+        async move {
+            let (st, resp) = send_json(
+                &app,
+                Method::POST,
+                "/mcp",
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                })),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {name} failed: {resp}"
+            );
+            serde_json::from_str::<Value>(resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        }
+    };
+
+    let epic2 = mcp_call(
+        10,
+        "upsert_epic",
+        json!({ "repo": repo_id, "title": "Second Epic" }),
+    )
+    .await;
+    assert_eq!(epic2["seq"], 2);
+    assert_eq!(epic2["display_id"], "PRE-E2");
+    let epic2_ulid = epic2["id"].as_str().unwrap().to_string();
+
+    let epic2_upd = mcp_call(
+        11,
+        "upsert_epic",
+        json!({ "repo": repo_id, "id": "pre-e2", "description": "Updated spec via display ID" }),
+    )
+    .await;
+    assert_eq!(epic2_upd["id"], epic2_ulid);
+    assert_eq!(epic2_upd["display_id"], "PRE-E2");
+
+    let mcp_note = mcp_call(
+        12,
+        "add_note",
+        json!({ "repo": repo_id, "id": "PRE-E2", "actor": "claude", "body": "MCP epic note" }),
+    )
+    .await;
+    assert_eq!(mcp_note["entity_id"], epic2_ulid);
+
+    let mcp_task = mcp_call(
+        13,
+        "create_task",
+        json!({ "repo": repo_id, "title": "MCP task", "epic_id": "pre-e1" }),
+    )
+    .await;
+    assert_eq!(mcp_task["epic_display_id"], "PRE-E1");
+
+    let mcp_moved = mcp_call(
+        14,
+        "update_task",
+        json!({ "repo": repo_id, "id": mcp_task["display_id"], "epic_id": "PRE-E2" }),
+    )
+    .await;
+    assert_eq!(mcp_moved["epic_id"], epic2_ulid);
+    assert_eq!(mcp_moved["epic_display_id"], "PRE-E2");
+
+    let mcp_list = mcp_call(
+        15,
+        "list_tasks",
+        json!({ "repo": repo_id, "epic_id": "pre-e2" }),
+    )
+    .await;
+    assert_eq!(mcp_list["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(mcp_list["tasks"][0]["epic_display_id"], "PRE-E2");
+
+    let mcp_epic = mcp_call(16, "get_epic", json!({ "repo": repo_id, "id": "pre-e2" })).await;
+    assert_eq!(mcp_epic["id"], epic2_ulid);
+    assert_eq!(mcp_epic["display_id"], "PRE-E2");
+    assert_eq!(mcp_epic["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(mcp_epic["tasks"].as_array().unwrap().len(), 1);
+}

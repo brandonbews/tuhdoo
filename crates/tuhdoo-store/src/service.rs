@@ -926,13 +926,26 @@ impl Store {
                 .get_mut(&repo_id)
                 .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
 
-            let epic_id = match &input.id {
-                Some(raw) => EntityId::from_str(raw.trim())
-                    .map_err(|_| StoreError::InvalidInput(format!("invalid epic id: {raw}")))?,
-                None => EntityId::new_at(now),
+            let epic_id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(trimmed) => {
+                    if let Some(existing) = loaded.state.find_epic(trimmed) {
+                        existing.id
+                    } else if let Ok(ulid) = EntityId::from_str(trimmed) {
+                        ulid
+                    } else {
+                        return Err(StoreError::EpicNotFound(trimmed.to_string()));
+                    }
+                }
+                None => match &input.id {
+                    Some(raw) => {
+                        return Err(StoreError::InvalidInput(format!("invalid epic id: {raw}")));
+                    }
+                    None => EntityId::new_at(now),
+                },
             };
 
             let mut next_state = loaded.state.clone();
+            next_state.backfill_missing_epic_ids();
             let is_new = !next_state.epics.contains_key(&epic_id);
             let epic = match next_state.epics.get_mut(&epic_id) {
                 Some(existing) => existing,
@@ -945,9 +958,11 @@ impl Store {
                         .ok_or_else(|| {
                             StoreError::InvalidInput("epic title is required when creating".into())
                         })?;
-                    next_state
-                        .epics
-                        .insert(epic_id, Epic::new(epic_id, title, ts.clone()));
+                    let (seq, display_id) = next_state.meta.allocate_epic_seq();
+                    next_state.epics.insert(
+                        epic_id,
+                        Epic::new(epic_id, seq, display_id, title, ts.clone()),
+                    );
                     next_state.epics.get_mut(&epic_id).unwrap()
                 }
             };
@@ -1064,12 +1079,11 @@ impl Store {
                 .filter(|s| !s.is_empty())
             {
                 Some(raw) => {
-                    let eid = EntityId::from_str(raw)
-                        .map_err(|_| StoreError::InvalidInput(format!("invalid epic_id: {raw}")))?;
-                    if !loaded.state.epics.contains_key(&eid) {
-                        return Err(StoreError::EpicNotFound(raw.to_string()));
-                    }
-                    Some(eid)
+                    let epic = loaded
+                        .state
+                        .find_epic(raw)
+                        .ok_or_else(|| StoreError::EpicNotFound(raw.to_string()))?;
+                    Some(epic.id)
                 }
                 None => None,
             };
@@ -1189,13 +1203,11 @@ impl Store {
                     if trimmed.is_empty() {
                         Some(None)
                     } else {
-                        let eid = EntityId::from_str(trimmed).map_err(|_| {
-                            StoreError::InvalidInput(format!("invalid epic_id: {trimmed}"))
-                        })?;
-                        if !loaded.state.epics.contains_key(&eid) {
-                            return Err(StoreError::EpicNotFound(trimmed.to_string()));
-                        }
-                        Some(Some(eid))
+                        let epic = loaded
+                            .state
+                            .find_epic(trimmed)
+                            .ok_or_else(|| StoreError::EpicNotFound(trimmed.to_string()))?;
+                        Some(Some(epic.id))
                     }
                 }
             };
@@ -1362,11 +1374,7 @@ impl Store {
                 .state
                 .find_task(id_or_key)
                 .map(|t| t.id)
-                .or_else(|| {
-                    EntityId::from_str(id_or_key)
-                        .ok()
-                        .filter(|id| loaded.state.epics.contains_key(id))
-                })
+                .or_else(|| loaded.state.find_epic(id_or_key).map(|e| e.id))
                 .ok_or_else(|| StoreError::TaskNotFound(id_or_key.to_string()))?;
 
             let note = Note::new(
@@ -1508,7 +1516,8 @@ fn reload_repo_locked(g: &mut StoreInner, repo_id: &str, force: bool) -> Result<
 
     let (head_oid, state) = match disk_oid {
         Some(oid) => {
-            let state = git_repo.read_state(&oid)?;
+            let mut state = git_repo.read_state(&oid)?;
+            state.backfill_missing_epic_ids();
             (Some(oid), state)
         }
         None => (None, RepoState::new(&entry.prefix)),

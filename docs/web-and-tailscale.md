@@ -22,7 +22,7 @@ Every view is URL-routed, shareable, and synced across tabs in real time over Se
 - **Now (`/now`):** Your landing control room. Surfaces tasks blocked on you (with **Mark ready** and **Answer (`R`)** actions that open the task's reply composer), live agent cards with elapsed timers and latest notes, inbox triage preview, ready queue, and recently completed work.
 - **Inbox (`/inbox`):** Focused single-card triage stack with keyboard actions (**Ready**, **On hold**, **Priority**, **Epic**, **Labels**, **Skip**) plus a toggleable list view for bulk triage.
 - **Active (`/active`):** Daily workspace supporting both a drag-and-drop **Board** (`Ready`, `In progress`, `Blocked`, plus optional `On hold` column) and a grouped **List** with filter pills, display preferences, multi-select bulk actions, and full-text search.
-- **Epics (`/epics`, `/epics/:id`):** Overview cards with completion progress rings and status filters; open any epic to edit its Markdown spec, status, priority, color, decision notes, and scoped task list.
+- **Epics (`/epics`, `/epics/:repo/:displayId`):** Overview cards with epic display IDs (`TUH-E1`), completion progress rings, and status filters; open any epic to copy its ID and edit its Markdown spec, status, priority, color, decision notes, and scoped task list (legacy `/epics/:id` ULID links redirect cleanly to `/epics/:repo/:displayId`).
 - **On hold (`/hold`) & Done (`/done`):** Out of your daily view, one click away to resume paused work or review completed and cancelled history.
 - **Task Detail (`/t/:repo/:displayId`):** Opens in a resizable right-hand split pane beside any list or board without losing your scroll position, or expands to a full page (`⌘↵` / `/t/:repo/:displayId/full`). Edit titles, Markdown descriptions with interactive checkboxes, status, priority, epic, labels, `blocked_by` dependencies, active agent claims, and chronological notes.
 - **Settings (`/settings`):** Configure **Appearance**, attached **Repositories** (remote sync status, ledger remote, repo identity color), **Labels** catalog, and **Access** (auth token management).
@@ -43,9 +43,9 @@ Press `?` anywhere in the Web App to open the shortcut reference.
 
 | Key | Action |
 |---|---|
-| `⌘K` / `Ctrl+K` | Open command palette |
+| `⌘K` / `Ctrl+K` | Open command palette (jump to tasks, epics by `TUH-E1` or title, views, and actions) |
 | `C` | Open Quick Capture modal |
-| `/` | Search tasks |
+| `/` | Search tasks and epics |
 | `[` | Collapse / expand sidebar (or toggle drawer on tablet) |
 | `?` | Show keyboard shortcuts |
 | `G` then `N` / `I` / `A` / `E` / `H` / `D` / `S` | Go to Now / Inbox / Active / Epics / On hold / Done / Settings |

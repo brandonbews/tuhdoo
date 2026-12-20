@@ -133,6 +133,7 @@ export interface TaskGroup {
   status?: TaskStatus;
   priority?: Priority | null;
   epicId?: string | null;
+  epicDisplayId?: string | null;
   epicColor?: string | null;
   items: TaskView[];
 }
@@ -191,6 +192,7 @@ export function groupTasks(tasks: readonly TaskView[], groupBy: ActiveGroup): Ta
           key: "epic:__none__",
           label: "No epic",
           epicId: null,
+          epicDisplayId: null,
           epicColor: null,
           items: [],
         };
@@ -203,6 +205,7 @@ export function groupTasks(tasks: readonly TaskView[], groupBy: ActiveGroup): Ta
           key: `epic:${task.epic_id}`,
           label: task.epic_title ?? "Untitled epic",
           epicId: task.epic_id,
+          epicDisplayId: task.epic_display_id,
           epicColor: task.epic_color,
           items: [],
         };

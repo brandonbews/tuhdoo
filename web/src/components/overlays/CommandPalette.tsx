@@ -17,7 +17,7 @@ import {
   type PersistedAppearance,
 } from "../../lib/appearance";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
-import type { TaskView } from "../../types";
+import type { EpicView, TaskView } from "../../types";
 import {
   CheckIcon,
   ChevronIcon,
@@ -50,6 +50,7 @@ export interface CommandPaletteProps {
   initialQuery?: string;
   contextTask: TaskView | null;
   tasks: readonly TaskView[];
+  epics: readonly EpicView[];
   hasRepos: boolean;
   explicitRepo?: string;
   appearance: AppearanceState;
@@ -86,7 +87,14 @@ function taskMatchesQuery(task: TaskView, q: string): boolean {
   if (task.display_id.toLowerCase().includes(q)) return true;
   if (task.title.toLowerCase().includes(q)) return true;
   if (task.labels.some((l) => l.toLowerCase().includes(q))) return true;
+  if (task.epic_display_id?.toLowerCase().includes(q)) return true;
   if (task.epic_title?.toLowerCase().includes(q)) return true;
+  return false;
+}
+
+function epicMatchesQuery(epic: EpicView, q: string): boolean {
+  if (epic.display_id.toLowerCase().includes(q)) return true;
+  if (epic.title.toLowerCase().includes(q)) return true;
   return false;
 }
 
@@ -96,6 +104,7 @@ export function CommandPalette({
   initialQuery = "",
   contextTask,
   tasks,
+  epics,
   hasRepos,
   explicitRepo,
   appearance,
@@ -355,7 +364,38 @@ export function CommandPalette({
       }
     }
 
-    // 2. Instant client-side task search (exact display_id ranked first)
+    // 2. Instant client-side task & epic search (exact display_id ranked first)
+    const matchedEpics = q
+      ? [...epics]
+          .filter((e) => epicMatchesQuery(e, q))
+          .sort((a, b) => {
+            const ae = a.display_id.toLowerCase() === q ? 0 : 1;
+            const be = b.display_id.toLowerCase() === q ? 0 : 1;
+            if (ae !== be) return ae - be;
+            return b.updated_at - a.updated_at;
+          })
+          .slice(0, searchOnly ? 6 : 5)
+      : [];
+
+    const hasExactEpicMatch =
+      q.length > 0 && matchedEpics.some((e) => e.display_id.toLowerCase() === q);
+
+    const pushEpicItems = () => {
+      for (const ep of matchedEpics) {
+        out.push({
+          id: `epic-${ep.id}`,
+          group: "Epics",
+          label: ep.title,
+          icon: <EpicIcon status={ep.status} color={ep.color} size={14} />,
+          meta: <span className="mono">{ep.display_id}</span>,
+          run: () => {
+            onClose();
+            onNavigate({ kind: "epic", repo: ep.repo_id, displayId: ep.display_id });
+          },
+        });
+      }
+    };
+
     const matchedTasks = [...tasks]
       .filter((t) => (!q ? true : taskMatchesQuery(t, q)))
       .sort((a, b) => {
@@ -367,6 +407,10 @@ export function CommandPalette({
         return b.updated_at - a.updated_at;
       })
       .slice(0, searchOnly ? 14 : q ? 8 : 5);
+
+    if (hasExactEpicMatch) {
+      pushEpicItems();
+    }
 
     for (const t of matchedTasks) {
       out.push({
@@ -380,6 +424,10 @@ export function CommandPalette({
           onOpenTask(t, metaKey);
         },
       });
+    }
+
+    if (!hasExactEpicMatch) {
+      pushEpicItems();
     }
 
     if (searchOnly) {
@@ -619,6 +667,7 @@ export function CommandPalette({
     mode,
     contextTask,
     tasks,
+    epics,
     hasRepos,
     explicitRepo,
     appearance,
@@ -664,8 +713,8 @@ export function CommandPalette({
   const placeholder = stepLabel
     ? `Filter ${stepLabel.toLowerCase()}…`
     : mode === "search"
-      ? "Search tasks by ID, title, label or epic…"
-      : "Search tasks and commands…";
+      ? "Search tasks and epics by ID, title, or label…"
+      : "Search tasks, epics, and commands…";
 
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;

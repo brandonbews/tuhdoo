@@ -3897,6 +3897,13 @@ textarea:focus-visible {
   color: var(--fg-subtle);
 }
 
+.group-epic-id {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  color: var(--fg-subtle);
+  flex-shrink: 0;
+}
+
 .group-header-btn {
   width: 100%;
   text-align: left;
@@ -5580,6 +5587,14 @@ button.kpi-pill.is-warn:hover {
   gap: 8px;
 }
 
+.epic-card-id {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--fg-subtle);
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
 .epic-card-priority {
   margin-left: auto;
   display: inline-flex;
@@ -5669,6 +5684,35 @@ button.kpi-pill.is-warn:hover {
 .epic-detail-vh-left {
   flex: 1;
   min-width: 0;
+}
+
+.epic-id-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: var(--bg-subtle);
+  color: var(--fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.epic-id-copy-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--fg-primary);
+}
+
+.epic-id-copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .epic-title-input {
@@ -7115,6 +7159,15 @@ button.kpi-pill.is-warn:hover {
 
   .epic-detail-wrap {
     padding: 14px 12px 28px;
+  }
+
+  .epic-back-label,
+  .epic-back-sep {
+    display: none;
+  }
+
+  .epic-back-btn {
+    padding: 0 6px;
   }
 
   .epic-tasks-head {

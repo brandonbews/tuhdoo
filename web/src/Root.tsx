@@ -10,6 +10,7 @@ import {
 import {
   BASE_PATH,
   currentBrowserUrl,
+  formatRoute,
   navigateRoute,
   parseRoute,
   readBackgroundUrl,
@@ -47,6 +48,7 @@ export function Root() {
     isDevComponentSheetPath(window.location.pathname),
   );
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(currentBrowserUrl()));
+  const [bgHistoryVersion, setBgHistoryVersion] = useState(0);
   const routeRef = useRef<AppRoute>(route);
   routeRef.current = route;
 
@@ -81,6 +83,22 @@ export function Root() {
         navigateRoute(fallback, { replace: true });
         setRoute(fallback);
       },
+      onEpicRouteCanonicalized: (repoId, displayId) => {
+        const cur = routeRef.current;
+        if (cur.kind === "epic") {
+          const next: NavigableRoute = { kind: "epic", repo: repoId, displayId };
+          navigateRoute(next, { replace: true });
+          setRoute(next);
+        } else if (cur.kind === "task" && !cur.full) {
+          const bgUrl = readBackgroundUrl(window.history.state);
+          const bgParsed = bgUrl ? parseRoute(bgUrl) : null;
+          if (bgParsed && bgParsed.kind === "epic") {
+            const nextBgUrl = formatRoute({ kind: "epic", repo: repoId, displayId });
+            window.history.replaceState({ backgroundUrl: nextBgUrl }, "", currentBrowserUrl());
+            setBgHistoryVersion((v) => v + 1);
+          }
+        }
+      },
     });
     store.start();
     return () => store.stop();
@@ -109,9 +127,17 @@ export function Root() {
       if (!route.full) {
         const bgUrl = readBackgroundUrl(window.history.state);
         const bgParsed = bgUrl ? parseRoute(bgUrl) : null;
-        store.setActiveEpicId(bgParsed && bgParsed.kind === "epic" ? bgParsed.id : null);
+        if (bgParsed && bgParsed.kind === "epic") {
+          store.setActiveEpicTarget(
+            "displayId" in bgParsed
+              ? { repo: bgParsed.repo, displayId: bgParsed.displayId }
+              : { id: bgParsed.id, repo: bgParsed.repo },
+          );
+        } else {
+          store.setActiveEpicTarget(null);
+        }
       } else {
-        store.setActiveEpicId(null);
+        store.setActiveEpicTarget(null);
       }
       store.setActiveTaskTarget({ repo: route.repo, displayId: route.displayId });
       return;
@@ -119,9 +145,17 @@ export function Root() {
 
     store.setActiveTaskTarget(null);
     if (route.kind === "epic") {
-      store.setActiveEpicId(route.id);
+      if ("displayId" in route) {
+        const currentScope = store.getSnapshot().scope;
+        if (currentScope !== "all" && currentScope !== route.repo) {
+          store.setScope(route.repo, { persist: false });
+        }
+        store.setActiveEpicTarget({ repo: route.repo, displayId: route.displayId });
+        return;
+      }
+      store.setActiveEpicTarget({ id: route.id, repo: route.repo });
     } else {
-      store.setActiveEpicId(null);
+      store.setActiveEpicTarget(null);
     }
 
     if (route.kind !== "not_found") {
@@ -156,6 +190,14 @@ export function Root() {
       if (route.kind === "task") {
         if (nextScope !== "all" && nextScope !== route.repo) {
           const fallback: NavigableRoute = { kind: "active", repo: nextScope };
+          navigateRoute(fallback);
+          setRoute(fallback);
+        }
+        return;
+      }
+      if (route.kind === "epic") {
+        if ("displayId" in route && nextScope !== "all" && nextScope !== route.repo) {
+          const fallback: NavigableRoute = { kind: "epics", repo: nextScope };
           navigateRoute(fallback);
           setRoute(fallback);
         }
@@ -302,10 +344,18 @@ export function Root() {
       document.title = "Not found — tuhdoo";
     } else if (route.kind === "task") {
       document.title = `${route.displayId} — tuhdoo`;
+    } else if (route.kind === "epic") {
+      const displayId =
+        "displayId" in route
+          ? route.displayId
+          : snapshot.activeEpic?.id === route.id
+            ? snapshot.activeEpic.display_id
+            : null;
+      document.title = displayId ? `${displayId} — tuhdoo` : "tuhdoo";
     } else {
       document.title = "tuhdoo";
     }
-  }, [route, devSheetActive]);
+  }, [route, devSheetActive, snapshot.activeEpic?.id, snapshot.activeEpic?.display_id]);
 
   if (import.meta.env.DEV && devSheetActive && DevComponentSheet) {
     return (
@@ -321,6 +371,7 @@ export function Root() {
   return (
     <AppShell
       route={route}
+      bgHistoryVersion={bgHistoryVersion}
       store={snapshot}
       appearance={appearance}
       onUpdateAppearance={handleUpdateAppearance}

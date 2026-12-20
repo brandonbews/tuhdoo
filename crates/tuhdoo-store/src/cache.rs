@@ -10,10 +10,10 @@ use tuhdoo_core::{
     normalize_labels,
 };
 
-const CACHE_SCHEMA_VERSION: &str = "3";
+const CACHE_SCHEMA_VERSION: &str = "4";
 
 const TASK_VIEW_SELECT: &str = "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
-                    t.status, t.priority, t.epic_id, e.title, e.color,
+                    t.status, t.priority, t.epic_id, e.display_id, e.title, e.color,
                     t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
                     t.created_at, t.updated_at, t.closed_at,
                     (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id),
@@ -59,6 +59,7 @@ pub struct TaskView {
     pub status: TaskStatus,
     pub priority: Option<Priority>,
     pub epic_id: Option<String>,
+    pub epic_display_id: Option<String>,
     pub epic_title: Option<String>,
     pub epic_color: Option<String>,
     pub blocked_reason: Option<String>,
@@ -83,6 +84,8 @@ pub struct TaskDetail {
 pub struct EpicView {
     pub repo_id: String,
     pub id: String,
+    pub seq: u64,
+    pub display_id: String,
     pub title: String,
     pub description: String,
     pub status: EpicStatus,
@@ -201,6 +204,8 @@ impl CacheDb {
                  CREATE TABLE epics (
                      repo_id TEXT NOT NULL,
                      id TEXT NOT NULL,
+                     seq INTEGER NOT NULL,
+                     display_id TEXT NOT NULL,
                      title TEXT NOT NULL,
                      description TEXT NOT NULL,
                      status TEXT NOT NULL,
@@ -211,6 +216,7 @@ impl CacheDb {
                      deleted_at INTEGER,
                      PRIMARY KEY (repo_id, id)
                  );
+                 CREATE INDEX idx_epics_display_id ON epics (repo_id, display_id COLLATE NOCASE);
 
                  CREATE TABLE tasks (
                      repo_id TEXT NOT NULL,
@@ -263,6 +269,7 @@ impl CacheDb {
                      title,
                      description,
                      labels,
+                     epic_display_id,
                      notes_text
                  );",
             )?;
@@ -307,15 +314,23 @@ impl CacheDb {
             }
         }
 
+        let resolved_epic_ids = state.resolved_epic_display_ids();
+
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO epics (repo_id, id, title, description, status, priority, color, created_at, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO epics (repo_id, id, seq, display_id, title, description, status, priority, color, created_at, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for epic in state.epics.values() {
+                let (seq, display_id) = resolved_epic_ids
+                    .get(&epic.id)
+                    .map(|(s, d)| (*s, d.as_str()))
+                    .unwrap_or((epic.seq.value, epic.display_id.value.as_str()));
                 stmt.execute(params![
                     repo_id,
                     epic.id.to_string(),
+                    seq as i64,
+                    display_id,
                     epic.title.value,
                     epic.description.value,
                     epic_status_str(epic.status.value),
@@ -363,8 +378,8 @@ impl CacheDb {
                 "INSERT OR IGNORE INTO repo_labels (repo_id, name, color) VALUES (?1, ?2, ?3)",
             )?;
             let mut fts_stmt = tx.prepare(
-                "INSERT INTO tasks_fts (repo_id, task_id, display_id, title, description, labels, notes_text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO tasks_fts (repo_id, task_id, display_id, title, description, labels, epic_display_id, notes_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
 
             for task in state.tasks.values() {
@@ -418,6 +433,18 @@ impl CacheDb {
                 }
 
                 let labels_text = task.labels.value.join(" ");
+                let epic_display_id_text = task
+                    .epic_id
+                    .value
+                    .and_then(|eid| {
+                        state
+                            .epics
+                            .get(&eid)
+                            .filter(|e| !e.is_deleted())
+                            .and_then(|_| resolved_epic_ids.get(&eid))
+                            .map(|(_, d)| d.as_str())
+                    })
+                    .unwrap_or("");
                 let notes_text = state
                     .notes
                     .get(&task.id)
@@ -435,6 +462,7 @@ impl CacheDb {
                     task.title.value,
                     task.description.value,
                     labels_text,
+                    epic_display_id_text,
                     notes_text,
                 ])?;
             }
@@ -549,7 +577,7 @@ impl CacheDb {
 
     pub fn query_epics(&self, repo_id: Option<&str>) -> Result<Vec<EpicView>, StoreError> {
         let mut sql = String::from(
-            "SELECT e.repo_id, e.id, e.title, e.description, e.status, e.priority, e.color,
+            "SELECT e.repo_id, e.id, e.seq, e.display_id, e.title, e.description, e.status, e.priority, e.color,
                     e.created_at, e.updated_at,
                     COALESCE(SUM(CASE WHEN t.deleted_at IS NULL AND t.status = 'done' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN t.deleted_at IS NULL AND t.status != 'cancelled' THEN 1 ELSE 0 END), 0),
@@ -570,21 +598,23 @@ impl CacheDb {
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            let status_s: String = r.get(4)?;
-            let prio_opt: Option<i64> = r.get(5)?;
+            let status_s: String = r.get(6)?;
+            let prio_opt: Option<i64> = r.get(7)?;
             Ok(EpicView {
                 repo_id: r.get(0)?,
                 id: r.get(1)?,
-                title: r.get(2)?,
-                description: r.get(3)?,
+                seq: r.get::<_, i64>(2)? as u64,
+                display_id: r.get(3)?,
+                title: r.get(4)?,
+                description: r.get(5)?,
                 status: parse_epic_status(&status_s),
                 priority: prio_opt.and_then(|v| Priority::from_u8(v as u8)),
-                color: r.get(6)?,
-                created_at: r.get::<_, i64>(7)? as u64,
-                updated_at: r.get::<_, i64>(8)? as u64,
-                done_count: r.get::<_, i64>(9)? as u64,
-                total_count: r.get::<_, i64>(10)? as u64,
-                active_count: r.get::<_, i64>(11)? as u64,
+                color: r.get(8)?,
+                created_at: r.get::<_, i64>(9)? as u64,
+                updated_at: r.get::<_, i64>(10)? as u64,
+                done_count: r.get::<_, i64>(11)? as u64,
+                total_count: r.get::<_, i64>(12)? as u64,
+                active_count: r.get::<_, i64>(13)? as u64,
             })
         })?;
 
@@ -601,10 +631,24 @@ impl CacheDb {
         id_or_title: &str,
     ) -> Result<Option<EpicDetail>, StoreError> {
         let needle = id_or_title.trim();
+        if needle.is_empty() {
+            return Ok(None);
+        }
         let epics = self.query_epics(repo_id)?;
         let Some(epic) = epics
-            .into_iter()
-            .find(|e| e.id == needle || e.title.eq_ignore_ascii_case(needle))
+            .iter()
+            .position(|e| e.id == needle)
+            .or_else(|| {
+                epics
+                    .iter()
+                    .position(|e| e.display_id.eq_ignore_ascii_case(needle))
+            })
+            .or_else(|| {
+                epics
+                    .iter()
+                    .position(|e| e.title.eq_ignore_ascii_case(needle))
+            })
+            .map(|idx| epics.into_iter().nth(idx).unwrap())
         else {
             return Ok(None);
         };
@@ -672,9 +716,17 @@ impl CacheDb {
             }
             clauses.push(format!("t.status IN ({})", ph.join(", ")));
         }
-        if let Some(eid) = &filter.epic_id {
-            values.push(eid.clone().into());
-            clauses.push(format!("t.epic_id = ?{}", values.len()));
+        if let Some(eid) = filter
+            .epic_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            values.push(eid.to_string().into());
+            let p = values.len();
+            clauses.push(format!(
+                "(t.epic_id = ?{p} OR e.display_id = ?{p} COLLATE NOCASE)"
+            ));
         }
         if let Some(p) = filter.priority {
             values.push(i64::from(p.as_u8()).into());
@@ -776,9 +828,9 @@ impl CacheDb {
 fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
     let status_s: String = r.get(6)?;
     let prio_opt: Option<i64> = r.get(7)?;
-    let blocked_by_json: String = r.get(12)?;
-    let labels_json: String = r.get(13)?;
-    let active_agent_json: Option<String> = r.get(14)?;
+    let blocked_by_json: String = r.get(13)?;
+    let labels_json: String = r.get(14)?;
+    let active_agent_json: Option<String> = r.get(15)?;
 
     let blocked_by: Vec<String> = serde_json::from_str(&blocked_by_json).unwrap_or_default();
     let labels: Vec<String> = serde_json::from_str(&labels_json).unwrap_or_default();
@@ -786,8 +838,8 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
 
-    let latest_note = match r.get::<_, Option<String>>(19)? {
-        Some(_) => Some(map_note_row(r, 19)?),
+    let latest_note = match r.get::<_, Option<String>>(20)? {
+        Some(_) => Some(map_note_row(r, 20)?),
         None => None,
     };
 
@@ -801,16 +853,17 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
         status: parse_task_status(&status_s),
         priority: prio_opt.and_then(|v| Priority::from_u8(v as u8)),
         epic_id: r.get(8)?,
-        epic_title: r.get(9)?,
-        epic_color: r.get(10)?,
-        blocked_reason: r.get(11)?,
+        epic_display_id: r.get(9)?,
+        epic_title: r.get(10)?,
+        epic_color: r.get(11)?,
+        blocked_reason: r.get(12)?,
         blocked_by,
         labels,
         active_agent,
-        created_at: r.get::<_, i64>(15)? as u64,
-        updated_at: r.get::<_, i64>(16)? as u64,
-        closed_at: r.get::<_, Option<i64>>(17)?.map(|v| v as u64),
-        note_count: r.get::<_, i64>(18)? as u64,
+        created_at: r.get::<_, i64>(16)? as u64,
+        updated_at: r.get::<_, i64>(17)? as u64,
+        closed_at: r.get::<_, Option<i64>>(18)?.map(|v| v as u64),
+        note_count: r.get::<_, i64>(19)? as u64,
         latest_note,
     })
 }

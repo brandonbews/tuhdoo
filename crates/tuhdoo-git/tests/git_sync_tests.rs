@@ -88,8 +88,11 @@ fn zero_worktree_write_keeps_checkout_and_branches_clean() {
 
     let mut state = RepoState::new("TUH");
     let ts = Hlc::new(1_700_000_000_000, 0, "a");
+    let (epic_seq, epic_key) = state.meta.allocate_epic_seq();
     let epic = Epic::new(
         EntityId::from_parts(1_700_000_000_000, 1),
+        epic_seq,
+        epic_key,
         "Core",
         ts.clone(),
     );

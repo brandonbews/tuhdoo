@@ -6,8 +6,8 @@ use tuhdoo_core::codec::{
 };
 use tuhdoo_core::{
     ActiveAgent, EntityId, Epic, EpicStatus, Hlc, HlcClock, LabelDef, Lww, Meta, Note, Priority,
-    RepoState, Task, TaskStatus, derive_prefix_from_repo_name, format_display_id, merge_epic,
-    merge_notes, merge_states, merge_task,
+    RepoState, Task, TaskStatus, derive_prefix_from_repo_name, format_display_id,
+    format_epic_display_id, merge_epic, merge_notes, merge_states, merge_task,
 };
 
 #[test]
@@ -38,10 +38,19 @@ fn codec_roundtrip_entities_and_jsonl() {
     let (seq, display_id) = meta.allocate_seq();
     assert_eq!(seq, 1);
     assert_eq!(display_id, "TUHDOO-1");
+    let (epic_seq, epic_display_id) = meta.allocate_epic_seq();
+    assert_eq!(epic_seq, 1);
+    assert_eq!(epic_display_id, "TUHDOO-E1");
     assert_eq!(decode_meta(&encode_meta(&meta).unwrap()).unwrap(), meta);
 
     let ts = Hlc::new(1_700_000_000_000, 0, "mac");
-    let epic = Epic::new(EntityId::new_at(ts.wall_ms), "Rust Daemon", ts.clone());
+    let epic = Epic::new(
+        EntityId::new_at(ts.wall_ms),
+        epic_seq,
+        &epic_display_id,
+        "Rust Daemon",
+        ts.clone(),
+    );
     assert_eq!(decode_epic(&encode_epic(&epic).unwrap()).unwrap(), epic);
 
     let mut task = Task::new(
@@ -109,6 +118,25 @@ fn find_task_supports_ulid_and_case_insensitive_display_id() {
 }
 
 #[test]
+fn find_epic_supports_ulid_and_case_insensitive_display_id() {
+    let mut state = RepoState::new("TUH");
+    let ts = Hlc::new(1000, 0, "a");
+    let (seq, key) = state.meta.allocate_epic_seq();
+    assert_eq!(seq, 1);
+    assert_eq!(key, "TUH-E1");
+    let id = EntityId::from_parts(1000, 77);
+    let epic = Epic::new(id, seq, &key, "Roadmap", ts);
+    state.epics.insert(id, epic);
+
+    assert_eq!(state.find_epic(&id.to_string()).map(|e| e.id), Some(id));
+    assert_eq!(state.find_epic("TUH-E1").map(|e| e.id), Some(id));
+    assert_eq!(state.find_epic("tuh-e1").map(|e| e.id), Some(id));
+    assert_eq!(state.find_epic("  TuH-e1  ").map(|e| e.id), Some(id));
+    assert!(state.find_epic("TUH-E99").is_none());
+    assert!(state.find_epic("").is_none());
+}
+
+#[test]
 fn backward_compatible_deserialization_without_labels_or_meta_color() {
     let legacy_meta = r#"{"schema_version":1,"prefix":"TUH","next_seq":4}"#;
     let meta: Meta = serde_json::from_str(legacy_meta).unwrap();
@@ -150,6 +178,214 @@ fn backward_compatible_deserialization_without_labels_or_meta_color() {
     let task: Task = serde_json::from_str(legacy_task).unwrap();
     assert!(task.labels.value.is_empty());
     assert_eq!(task.labels.ts, Hlc::zero());
+
+    let legacy_epic = r#"{
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "created_at": 1000,
+        "title": { "value": "Legacy Epic", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "description": { "value": "Spec", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "status": { "value": "active", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "priority": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "color": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+        "deleted_at": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } }
+    }"#;
+    let epic: Epic = serde_json::from_str(legacy_epic).unwrap();
+    assert_eq!(epic.seq.value, 0);
+    assert_eq!(epic.seq.ts, Hlc::zero());
+    assert!(epic.display_id.value.is_empty());
+    assert_eq!(epic.display_id.ts, Hlc::zero());
+    assert!(!epic.has_display_id());
+    assert_eq!(meta.next_epic_seq, 0);
+}
+
+#[test]
+fn legacy_epics_backfill_deterministically_by_created_at_and_id() {
+    let legacy_meta: Meta =
+        serde_json::from_str(r#"{"schema_version":1,"prefix":"TUH","next_seq":4}"#).unwrap();
+    let e_late: Epic = serde_json::from_str(
+        r#"{
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+            "created_at": 2000,
+            "title": { "value": "Later", "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } },
+            "description": { "value": "", "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } },
+            "status": { "value": "active", "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } },
+            "priority": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } },
+            "color": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } },
+            "deleted_at": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "a" } }
+        }"#,
+    )
+    .unwrap();
+    let e_early: Epic = serde_json::from_str(
+        r#"{
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAA",
+            "created_at": 1000,
+            "title": { "value": "Earlier", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+            "description": { "value": "", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+            "status": { "value": "active", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+            "priority": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+            "color": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } },
+            "deleted_at": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } }
+        }"#,
+    )
+    .unwrap();
+
+    let mut state = RepoState {
+        meta: legacy_meta,
+        epics: BTreeMap::from([(e_late.id, e_late.clone()), (e_early.id, e_early.clone())]),
+        tasks: BTreeMap::new(),
+        notes: BTreeMap::new(),
+    };
+
+    // Read-only resolution is deterministic without mutating
+    let resolved = state.resolved_epic_display_ids();
+    assert_eq!(resolved[&e_early.id], (1, "TUH-E1".to_string()));
+    assert_eq!(resolved[&e_late.id], (2, "TUH-E2".to_string()));
+    assert_eq!(state.epics[&e_early.id].seq.value, 0);
+
+    // Mutating backfill produces identical IDs, advances next_epic_seq, and is idempotent
+    assert!(state.backfill_missing_epic_ids());
+    assert_eq!(state.epics[&e_early.id].seq.value, 1);
+    assert_eq!(state.epics[&e_early.id].display_id.value, "TUH-E1");
+    assert_eq!(state.epics[&e_late.id].seq.value, 2);
+    assert_eq!(state.epics[&e_late.id].display_id.value, "TUH-E2");
+    assert_eq!(state.meta.next_epic_seq, 3);
+    assert_eq!(state.epics[&e_early.id].updated_at(), 1000);
+    assert!(!state.backfill_missing_epic_ids());
+
+    // Merging a backfilled replica with an unbackfilled replica converges identically
+    let mut unbackfilled = RepoState {
+        meta: serde_json::from_str(r#"{"schema_version":1,"prefix":"TUH","next_seq":4}"#).unwrap(),
+        epics: BTreeMap::from([(e_late.id, e_late.clone()), (e_early.id, e_early.clone())]),
+        tasks: BTreeMap::new(),
+        notes: BTreeMap::new(),
+    };
+    unbackfilled
+        .epics
+        .get_mut(&e_early.id)
+        .unwrap()
+        .title
+        .set("Renamed offline".into(), Hlc::new(3000, 0, "b"));
+
+    let ab = merge_states(None, &state, &unbackfilled);
+    let ba = merge_states(None, &unbackfilled, &state);
+    assert_eq!(ab, ba);
+    assert_eq!(ab.epics[&e_early.id].display_id.value, "TUH-E1");
+    assert_eq!(ab.epics[&e_early.id].title.value, "Renamed offline");
+    assert_eq!(ab.epics[&e_late.id].display_id.value, "TUH-E2");
+    assert_eq!(ab.meta.next_epic_seq, 3);
+}
+
+#[test]
+fn offline_epic_display_id_collision_resolves_deterministically() {
+    let base = RepoState::new("TUH");
+
+    // Replica A offline creates TUH-E1 at t=1000
+    let mut a = base.clone();
+    let (seq_a, key_a) = a.meta.allocate_epic_seq();
+    let id_a = EntityId::from_parts(1000, 1);
+    a.epics.insert(
+        id_a,
+        Epic::new(
+            id_a,
+            seq_a,
+            key_a,
+            "Earlier offline epic",
+            Hlc::new(1000, 0, "a"),
+        ),
+    );
+
+    // Replica B offline also creates TUH-E1 at t=2000
+    let mut b = base.clone();
+    let (seq_b, key_b) = b.meta.allocate_epic_seq();
+    let id_b = EntityId::from_parts(2000, 2);
+    b.epics.insert(
+        id_b,
+        Epic::new(
+            id_b,
+            seq_b,
+            key_b,
+            "Later offline epic",
+            Hlc::new(2000, 0, "b"),
+        ),
+    );
+
+    let m_ab = merge_states(Some(&base), &a, &b);
+    let m_ba = merge_states(Some(&base), &b, &a);
+    assert_eq!(m_ab, m_ba);
+
+    // Earlier ULID keeps TUH-E1; later ULID renumbered to TUH-E2; next_epic_seq advances to 3
+    assert_eq!(m_ab.epics[&id_a].seq.value, 1);
+    assert_eq!(m_ab.epics[&id_a].display_id.value, "TUH-E1");
+    assert_eq!(m_ab.epics[&id_b].seq.value, 2);
+    assert_eq!(m_ab.epics[&id_b].display_id.value, "TUH-E2");
+    assert_eq!(m_ab.meta.next_epic_seq, 3);
+    // Task sequence counter remains completely independent
+    assert_eq!(m_ab.meta.next_seq, 1);
+
+    // Re-merging is strictly idempotent
+    assert_eq!(merge_states(None, &m_ab, &m_ab), m_ab);
+}
+
+#[test]
+fn equal_hlc_backfill_across_digit_boundary_keeps_seq_and_display_id_coupled() {
+    let legacy_epic = |created_at: u64, rand: u128, title: &str| {
+        let id = EntityId::from_parts(created_at, rand);
+        let ts = Hlc::new(created_at, 0, "old");
+        Epic {
+            id,
+            created_at,
+            seq: Lww::default(),
+            display_id: Lww::default(),
+            title: Lww::new(title.to_string(), ts.clone()),
+            description: Lww::new(String::new(), ts.clone()),
+            status: Lww::new(EpicStatus::Active, ts.clone()),
+            priority: Lww::new(None, ts.clone()),
+            color: Lww::new(None, ts.clone()),
+            deleted_at: Lww::new(None, ts),
+        }
+    };
+
+    // 9 shared legacy epics; replica A also has an earlier 10th legacy epic so shared
+    // epic #9 backfills as (10, "TUH-E10") on A vs (9, "TUH-E9") on B at identical Hlc(0, 1, "~backfill").
+    let mut shared = RepoState::new("TUH");
+    shared.meta.next_epic_seq = 0;
+    for i in 1..=9u64 {
+        let e = legacy_epic(1_000 + i * 100, u128::from(i), &format!("Shared {i}"));
+        shared.epics.insert(e.id, e);
+    }
+
+    let mut replica_a = shared.clone();
+    let extra = legacy_epic(500, 0, "Earlier only on A");
+    replica_a.epics.insert(extra.id, extra);
+    replica_a.backfill_missing_epic_ids();
+
+    let mut replica_b = shared;
+    replica_b.backfill_missing_epic_ids();
+
+    let ab = merge_states(None, &replica_a, &replica_b);
+    let ba = merge_states(None, &replica_b, &replica_a);
+    assert_eq!(ab, ba);
+    assert_eq!(merge_states(None, &ab, &ab), ab);
+
+    let mut seen_seq = HashSet::new();
+    let mut seen_disp = HashSet::new();
+    for epic in ab.epics.values() {
+        assert!(
+            seen_seq.insert(epic.seq.value),
+            "duplicate seq {}",
+            epic.seq.value
+        );
+        assert!(
+            seen_disp.insert(epic.display_id.value.clone()),
+            "duplicate display_id {}",
+            epic.display_id.value
+        );
+        assert_eq!(
+            epic.display_id.value,
+            format_epic_display_id("TUH", epic.seq.value)
+        );
+        assert!(ab.meta.next_epic_seq > epic.seq.value);
+    }
 }
 
 #[test]
@@ -360,9 +596,10 @@ fn repo_state_max_hlc_covers_every_lww_field() {
         .meta
         .ensure_label("ops", Some("#10b981"), &base_ts);
     let epic_id = EntityId::from_parts(1_000, 1);
-    base_state
-        .epics
-        .insert(epic_id, Epic::new(epic_id, "Epic", base_ts.clone()));
+    base_state.epics.insert(
+        epic_id,
+        Epic::new(epic_id, 1, "TUH-E1", "Epic", base_ts.clone()),
+    );
     let task_id = EntityId::from_parts(1_000, 2);
     base_state.tasks.insert(
         task_id,
@@ -397,7 +634,9 @@ fn repo_state_max_hlc_covers_every_lww_field() {
         s.meta.labels.get_mut("ops").unwrap().deleted_at.ts = ts;
     });
 
-    // Epic (6 LWW fields)
+    // Epic (8 LWW fields)
+    check(|s, ts| s.epics.values_mut().next().unwrap().seq.ts = ts);
+    check(|s, ts| s.epics.values_mut().next().unwrap().display_id.ts = ts);
     check(|s, ts| s.epics.values_mut().next().unwrap().title.ts = ts);
     check(|s, ts| s.epics.values_mut().next().unwrap().description.ts = ts);
     check(|s, ts| s.epics.values_mut().next().unwrap().status.ts = ts);
@@ -533,9 +772,10 @@ fn arb_active_agent() -> impl Strategy<Value = Option<ActiveAgent>> {
     ]
 }
 
-fn arb_epic(id: EntityId) -> BoxedStrategy<Epic> {
+fn arb_epic(id: EntityId, seq_val: u64) -> BoxedStrategy<Epic> {
     (
         1_000u64..2_000u64,
+        arb_hlc(),
         arb_lww(arb_text()),
         arb_lww(arb_text()),
         arb_lww(arb_epic_status()),
@@ -548,15 +788,27 @@ fn arb_epic(id: EntityId) -> BoxedStrategy<Epic> {
         arb_lww(prop_oneof![Just(None), Just(Some(9_000u64))]),
     )
         .prop_map(
-            move |(created_at, title, description, status, priority, color, deleted_at)| Epic {
-                id,
-                created_at,
-                title,
-                description,
-                status,
-                priority,
-                color,
-                deleted_at,
+            move |(created_at, seq_ts, title, description, status, priority, color, deleted_at)| {
+                let (seq, display_id) = if seq_val == 0 {
+                    (Lww::default(), Lww::default())
+                } else {
+                    (
+                        Lww::new(seq_val, seq_ts.clone()),
+                        Lww::new(format_epic_display_id("TUH", seq_val), seq_ts),
+                    )
+                };
+                Epic {
+                    id,
+                    created_at,
+                    seq,
+                    display_id,
+                    title,
+                    description,
+                    status,
+                    priority,
+                    color,
+                    deleted_at,
+                }
             },
         )
         .boxed()
@@ -650,7 +902,10 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
         (arb_entity_id(), 1u64..=max_seq).prop_flat_map(|(id, seq)| arb_task(id, seq)),
         0..4,
     );
-    let epic_entries = prop::collection::vec(arb_entity_id().prop_flat_map(arb_epic), 0..3);
+    let epic_entries = prop::collection::vec(
+        (arb_entity_id(), 0u64..=max_seq).prop_flat_map(|(id, seq)| arb_epic(id, seq)),
+        0..3,
+    );
     let note_entries = prop::collection::vec(arb_entity_id().prop_flat_map(arb_note), 0..4);
     let label_entries = prop::collection::vec(
         (
@@ -678,6 +933,7 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
 
     (
         1u64..=10u64,
+        0u64..=10u64,
         meta_color,
         epic_entries,
         task_entries,
@@ -685,9 +941,10 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
         label_entries,
     )
         .prop_map(
-            |(next_seq, color, epic_vec, task_vec, note_vec, label_vec)| {
+            |(next_seq, next_epic_seq, color, epic_vec, task_vec, note_vec, label_vec)| {
                 let mut state = RepoState::new("TUH");
                 state.meta.next_seq = next_seq;
+                state.meta.next_epic_seq = next_epic_seq;
                 state.meta.color = color;
                 for (name, color, deleted_at) in label_vec {
                     state
@@ -713,9 +970,9 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
 proptest! {
     #[test]
     fn prop_merge_epic_is_commutative_associative_idempotent(
-        a in arb_epic(EntityId::from_parts(1000, 1)),
-        b in arb_epic(EntityId::from_parts(1000, 1)),
-        c in arb_epic(EntityId::from_parts(1000, 1)),
+        a in arb_epic(EntityId::from_parts(1000, 1), 1),
+        b in arb_epic(EntityId::from_parts(1000, 1), 1),
+        c in arb_epic(EntityId::from_parts(1000, 1), 1),
     ) {
         // Idempotent
         let mut na = Vec::new();
@@ -813,6 +1070,16 @@ proptest! {
             prop_assert!(seen_seq.insert(task.seq.value));
             prop_assert!(seen_display.insert(task.display_id.value.clone()));
             prop_assert!(ab.meta.next_seq > task.seq.value);
+        }
+
+        // Same uniqueness & upper bound invariants for epics (including backfilled legacy epics)
+        let mut seen_epic_seq = HashSet::new();
+        let mut seen_epic_display = HashSet::new();
+        for epic in ab.epics.values() {
+            prop_assert!(epic.has_display_id());
+            prop_assert!(seen_epic_seq.insert(epic.seq.value));
+            prop_assert!(seen_epic_display.insert(epic.display_id.value.clone()));
+            prop_assert!(ab.meta.next_epic_seq > epic.seq.value);
         }
     }
 

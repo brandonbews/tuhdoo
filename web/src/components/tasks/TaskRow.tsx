@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { formatRoute, type NavigableRoute } from "../../lib/router";
+import { epicRouteFor, formatRoute, type NavigableRoute } from "../../lib/router";
 import { BOARD_STATUS_LABELS } from "../../lib/tasks";
 import { formatElapsed, formatRelativeTime, useSecondTick } from "../../lib/time";
 import type { VisibleRowProp } from "../../lib/uiPrefs";
@@ -91,7 +91,14 @@ export function TaskRow({
     displayId: task.display_id,
     full: false,
   });
-  const epicHref = task.epic_id ? formatRoute({ kind: "epic", id: task.epic_id }) : null;
+  const epicTarget = task.epic_id
+    ? epicRouteFor({
+        repo_id: task.repo_id,
+        id: task.epic_id,
+        display_id: task.epic_display_id,
+      })
+    : null;
+  const epicHref = epicTarget ? formatRoute(epicTarget) : null;
   const priorityLabel = task.priority === null ? "No priority" : PRIORITY_LABELS[task.priority];
   const statusLabel = BOARD_STATUS_LABELS[task.status];
 
@@ -164,10 +171,10 @@ export function TaskRow({
   };
 
   const handleEpicClick = (e: MouseEvent<HTMLAnchorElement>) => {
-    if (!task.epic_id) return;
+    if (!epicTarget) return;
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
-      onNavigate({ kind: "epic", id: task.epic_id });
+      onNavigate(epicTarget);
     }
   };
 
@@ -291,6 +298,9 @@ export function TaskRow({
             className="epic-pill"
             href={epicHref}
             data-prop-anchor="epic"
+            title={
+              task.epic_display_id ? `${task.epic_display_id} · ${task.epic_title}` : task.epic_title
+            }
             onClick={handleEpicClick}
           >
             <span

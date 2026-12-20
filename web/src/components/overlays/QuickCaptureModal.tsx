@@ -84,10 +84,16 @@ export function QuickCaptureModal({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const prevOpenRef = useRef(false);
+  const submittingRef = useRef(false);
+  const sessionRef = useRef(0);
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = open;
+    if (open !== wasOpen) {
+      sessionRef.current += 1;
+      submittingRef.current = false;
+    }
     if (!open || wasOpen) return;
 
     const epicMatch = defaultEpicId ? epics.find((e) => e.id === defaultEpicId) ?? null : null;
@@ -130,7 +136,9 @@ export function QuickCaptureModal({
       titleInputRef.current?.focus();
       return;
     }
-    if (submitting) return;
+    if (submitting || submittingRef.current) return;
+    const session = sessionRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -143,6 +151,7 @@ export function QuickCaptureModal({
         epic_id: epicId,
         labels: selectedLabels,
       });
+      if (session !== sessionRef.current) return;
       if (createAnother) {
         setTitle("");
         setDescription("");
@@ -154,9 +163,13 @@ export function QuickCaptureModal({
         onClose();
       }
     } catch (err) {
+      if (session !== sessionRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSubmitting(false);
+      if (session === sessionRef.current) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -242,7 +255,9 @@ export function QuickCaptureModal({
       ...repoEpics.map((ep) => ({
         value: ep.id,
         label: ep.title,
+        keywords: `${ep.display_id} ${ep.title}`,
         icon: <EpicIcon status={ep.status} color={ep.color} size={13} />,
+        meta: <span className="mono">{ep.display_id}</span>,
       })),
     ],
     [repoEpics],

@@ -19,15 +19,15 @@ Instead of a regular branch under `refs/heads/*`, tuhdoo commits into a custom G
 ## Object layout inside the ref
 
 ```text
-meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, color: { ... }, labels: { ... } }
-epics/<ulid>.json          # Per-field HLC-stamped JSON
-tasks/<ulid>.json          # Per-field HLC-stamped JSON
+meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, next_epic_seq: 3, color: { ... }, labels: { ... } }
+epics/<ulid>.json          # Per-field HLC-stamped JSON (includes seq & display_id, e.g. TUH-E1)
+tasks/<ulid>.json          # Per-field HLC-stamped JSON (includes seq & display_id, e.g. TUH-14)
 notes/<entity_ulid>.jsonl  # Append-only JSONL, merged by note ID set-union
 ```
 
-Every entity has a stable ULID primary key (`id`) and tasks carry a human-friendly sequential display ID (`TUH-14`).
+Every entity has a stable ULID primary key (`id`); tasks carry a human-friendly sequential display ID (`TUH-14`) and epics carry a distinct sequential display ID (`TUH-E1`). Existing epics written by older versions without `seq` / `display_id` are backfilled deterministically in `(created_at, id)` order.
 
-When syncing a repository across multiple machines, upgrade every machine before setting its `color` — older binaries ignore unknown fields in `meta.json` and will drop `color` on their next write.
+When syncing a repository across multiple machines, upgrade every machine before setting `meta.json` `color` or relying on persisted epic display IDs — older binaries ignore unknown fields in `meta.json` and `epics/<ulid>.json` and will drop them on their next write.
 
 ## Conflict-free offline merging
 
@@ -38,7 +38,7 @@ If two machines edit offline and diverge:
 1. The daemon fetches `refs/tuhdoo/remote`, finds the common ancestor via `git merge-base`, and runs a deterministic 3-way merge.
 2. **Per-field LWW via Hybrid Logical Clocks (HLC):** Independent field edits on the same task (for example status on one machine, priority on another) both survive. Same-field collisions pick the higher `(wall_ms, logical, node)` deterministically.
 3. **No silent description loss:** If two offline replicas concurrently rewrite the same description relative to the common ancestor, the newer HLC wins and the overwritten text is automatically preserved as a deterministic note.
-4. **Display-ID collision recovery:** If two offline machines both mint `TUH-14` for different tasks, the earlier-created ULID keeps `TUH-14` and the later one is deterministically renumbered to `next_seq` (ULID links never break).
+4. **Display-ID collision recovery:** If two offline machines both mint `TUH-14` for different tasks (or `TUH-E1` for different epics), the earlier-created ULID keeps the original ID and the later one is deterministically renumbered to `next_seq` / `next_epic_seq` (ULID links never break).
 5. **Notes set-union:** Append-only notes merge by ID without conflict and sort chronologically.
 
 ## Disposable SQLite read cache

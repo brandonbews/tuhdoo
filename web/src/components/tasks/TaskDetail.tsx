@@ -11,7 +11,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { renderMarkdown, toggleMarkdownCheckbox } from "../../lib/markdown";
-import { formatRoute, type NavigableRoute } from "../../lib/router";
+import { epicRouteFor, formatRoute, type NavigableRoute } from "../../lib/router";
 import type { PatchTasksOptions, TaskPatchFields } from "../../lib/store";
 import {
   BOARD_STATUS_LABELS,
@@ -708,7 +708,14 @@ export function TaskDetail({
     setDescField((cur) => ({ ...cur, editing: true }));
   };
 
-  const epicHref = task.epic_id ? formatRoute({ kind: "epic", id: task.epic_id }) : null;
+  const epicTarget = task.epic_id
+    ? epicRouteFor({
+        repo_id: task.repo_id,
+        id: task.epic_id,
+        display_id: task.epic_display_id,
+      })
+    : null;
+  const epicHref = epicTarget ? formatRoute(epicTarget) : null;
   const noteCount = task.notes.length;
   const noteCountLabel = noteCount === 1 ? "1 note" : `${noteCount} notes`;
 
@@ -727,15 +734,18 @@ export function TaskDetail({
             <span>Back</span>
           </button>
         )}
-        {task.epic_title && epicHref ? (
+        {task.epic_title && epicHref && epicTarget ? (
           <>
             <a
               className="truncate detail-crumb-link"
               href={epicHref}
+              title={
+                task.epic_display_id ? `${task.epic_display_id} · ${task.epic_title}` : task.epic_title
+              }
               onClick={(e) => {
                 if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
                   e.preventDefault();
-                  onNavigate({ kind: "epic", id: task.epic_id! });
+                  onNavigate(epicTarget);
                 }
               }}
             >
@@ -933,6 +943,13 @@ export function TaskDetail({
           data-prop-anchor="epic"
           aria-haspopup="listbox"
           aria-keyshortcuts="E"
+          title={
+            task.epic_title
+              ? task.epic_display_id
+                ? `${task.epic_display_id} · ${task.epic_title}`
+                : task.epic_title
+              : undefined
+          }
           onClick={(e) => onOpenPicker(task, "epic", e.currentTarget)}
         >
           {task.epic_color ? (
