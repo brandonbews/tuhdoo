@@ -67,6 +67,7 @@ export interface PatchTasksOptions {
   undoMessage?: string;
   errorLabel?: string;
   undoable?: boolean;
+  optimistic?: boolean;
 }
 
 export interface StoreSnapshot {
@@ -626,11 +627,13 @@ export class TuhdooStore {
     }
     if (entries.length === 0) return false;
 
-    const optimisticMap = new Map<string, TaskView>();
-    for (const { before, patch } of entries) {
-      optimisticMap.set(before.id, applyOptimisticPatch(before, patch, this.snapshot.epics));
+    if (options.optimistic !== false) {
+      const optimisticMap = new Map<string, TaskView>();
+      for (const { before, patch } of entries) {
+        optimisticMap.set(before.id, applyOptimisticPatch(before, patch, this.snapshot.epics));
+      }
+      this.replaceTasksInSnapshot(optimisticMap);
     }
-    this.replaceTasksInSnapshot(optimisticMap);
 
     this.pauseInFlightRefreshForWrite();
     this.pendingWrites++;
@@ -915,9 +918,36 @@ export class TuhdooStore {
   async addTaskNote(
     taskId: string,
     body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+    options?: { silent?: boolean },
   ): Promise<Note> {
     const note = await api.addNote(taskId, body);
-    this.pushToast({ message: "Note posted" });
+    const curActive = this.snapshot.activeTask;
+    let nextActiveTask = curActive;
+    if (curActive && curActive.id === taskId) {
+      const alreadyPresent = curActive.notes.some((n) => n.id === note.id);
+      const nextNotes = alreadyPresent ? curActive.notes : [...curActive.notes, note];
+      nextActiveTask = {
+        ...curActive,
+        notes: nextNotes,
+        note_count: nextNotes.length,
+        latest_note: note,
+        updated_at: Math.max(curActive.updated_at, note.created_at),
+      };
+    }
+    const nextTasks = this.snapshot.tasks.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            note_count: t.latest_note?.id === note.id ? t.note_count : t.note_count + 1,
+            latest_note: note,
+            updated_at: Math.max(t.updated_at, note.created_at),
+          }
+        : t,
+    );
+    this.emit({ tasks: nextTasks, activeTask: nextActiveTask });
+    if (!options?.silent) {
+      this.pushToast({ message: "Note posted" });
+    }
     this.scheduleRefresh("lists");
     return note;
   }
@@ -958,6 +988,13 @@ export class TuhdooStore {
         this.emit({ activeTask: null, activeTaskNotFound: false });
       }
       return;
+    }
+
+    const matchesCurrent =
+      this.snapshot.activeTask?.repo_id === target.repo &&
+      this.snapshot.activeTask?.display_id === target.displayId;
+    if (!matchesCurrent && (this.snapshot.activeTask !== null || this.snapshot.activeTaskNotFound)) {
+      this.emit({ activeTask: null, activeTaskNotFound: false });
     }
 
     if (this.snapshot.authRequired) return;

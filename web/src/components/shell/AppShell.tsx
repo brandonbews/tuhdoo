@@ -1,28 +1,53 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import type { AppearanceState, PersistedAppearance } from "../../lib/appearance";
 import {
+  currentBrowserUrl,
   formatRoute,
   parseRoute,
   readBackgroundUrl,
+  type ActiveRoute,
   type AppRoute,
   type NavigableRoute,
 } from "../../lib/router";
 import {
   isEditableElement,
   resolveShortcut,
+  type ShortcutTargetSource,
   type ShortcutViewKind,
 } from "../../lib/shortcuts";
 import type { PatchTasksOptions, StoreSnapshot, TaskPatchFields } from "../../lib/store";
-import { loadUiPrefs, saveUiPrefs } from "../../lib/uiPrefs";
+import {
+  BOARD_STATUS_LABELS,
+  nextBoardColumnStatus,
+  selectVisualRange,
+  stepVisualFocus,
+} from "../../lib/tasks";
+import {
+  SPLIT_MAX_WIDTH,
+  SPLIT_MIN_WIDTH,
+  loadUiPrefs,
+  saveUiPrefs,
+  type UiPrefs,
+} from "../../lib/uiPrefs";
 import {
   PRIORITIES,
   PRIORITY_LABELS,
-  STATUS_LABELS,
   defaultLabelColor,
   normalizeLabel,
   type LabelView,
   type Priority,
   type RepoView,
+  type TaskDetail as TaskDetailModel,
   type TaskStatus,
   type TaskView,
 } from "../../types";
@@ -52,9 +77,11 @@ import {
   StatusIcon,
 } from "../primitives/Icons";
 import { Kbd } from "../primitives/Kbd";
-import { LabelChip } from "../primitives/LabelChip";
 import { ToastStack } from "../primitives/ToastStack";
 import { Tooltip } from "../primitives/Tooltip";
+import { BulkActionBar } from "../tasks/BulkActionBar";
+import { TaskDetail, type TaskDetailController } from "../tasks/TaskDetail";
+import { ActiveView } from "../views/ActiveView";
 import { Sidebar } from "./Sidebar";
 
 const ALL_STATUSES: readonly TaskStatus[] = [
@@ -84,6 +111,7 @@ interface ConfirmPromptState {
   confirmLabel: string;
   danger: boolean;
   onConfirm: () => Promise<void> | void;
+  onCancel?: () => void;
 }
 
 interface AppShellProps {
@@ -91,7 +119,7 @@ interface AppShellProps {
   store: StoreSnapshot;
   appearance: AppearanceState;
   onUpdateAppearance: (patch: Partial<PersistedAppearance>) => void;
-  onNavigate: (route: NavigableRoute) => void;
+  onNavigate: (route: NavigableRoute, options?: { replace?: boolean }) => void;
   onSelectScope: (scope: string) => void;
   onRetrySync: (repoId: string) => void;
   onRetryConnect: () => void;
@@ -121,9 +149,74 @@ interface AppShellProps {
     repoId: string,
     body: { color?: string | null; ledger_remote?: string | null },
   ) => Promise<RepoView>;
+  onAddTaskNote: (
+    taskId: string,
+    body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+    options?: { silent?: boolean },
+  ) => Promise<unknown>;
   onDismissToast: (id: number) => void;
   onPushToast: (message: string) => void;
   onPushErrorToast: (message: string, subtext?: string) => void;
+}
+
+function clampSplitWidth(px: number): number {
+  return Math.round(Math.min(SPLIT_MAX_WIDTH, Math.max(SPLIT_MIN_WIDTH, px)));
+}
+
+function isVisibleAnchor(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function resolvePickerAnchor(
+  source: ShortcutTargetSource,
+  taskIds: readonly string[],
+  field: "status" | "priority" | "epic" | "labels",
+): HTMLElement | null {
+  if (source === "selection") {
+    const bulkBtn = document.querySelector<HTMLElement>(`.bulk-bar [data-bulk-action="${field}"]`);
+    if (isVisibleAnchor(bulkBtn)) return bulkBtn;
+    const bulkBar = document.querySelector<HTMLElement>(".bulk-bar");
+    if (isVisibleAnchor(bulkBar)) return bulkBar;
+  }
+
+  const primaryId = taskIds[0];
+  if (primaryId && source === "focused") {
+    const selectorBase = `[data-task-ulid="${CSS.escape(primaryId)}"]`;
+    const propEl = document.querySelector<HTMLElement>(
+      `${selectorBase} [data-prop-anchor="${field}"]`,
+    );
+    if (isVisibleAnchor(propEl)) return propEl;
+    const statusEl = document.querySelector<HTMLElement>(
+      `${selectorBase} [data-prop-anchor="status"]`,
+    );
+    if (isVisibleAnchor(statusEl)) return statusEl;
+    const rowEl = document.querySelector<HTMLElement>(selectorBase);
+    if (isVisibleAnchor(rowEl)) return rowEl;
+  }
+
+  const detailProp = document.querySelector<HTMLElement>(
+    `.task-detail-root [data-prop-anchor="${field}"]`,
+  );
+  if (isVisibleAnchor(detailProp)) return detailProp;
+
+  if (primaryId) {
+    const rowEl = document.querySelector<HTMLElement>(`[data-task-ulid="${CSS.escape(primaryId)}"]`);
+    if (isVisibleAnchor(rowEl)) return rowEl;
+  }
+
+  return null;
+}
+
+function resolveBackgroundFromHistory(): NavigableRoute {
+  if (typeof window === "undefined") return { kind: "active" };
+  const bgUrl = readBackgroundUrl(window.history.state);
+  const parsed = bgUrl ? parseRoute(bgUrl) : null;
+  if (parsed && parsed.kind !== "not_found" && parsed.kind !== "task") {
+    return parsed;
+  }
+  return { kind: "active" };
 }
 
 function routeHeading(route: AppRoute, store: StoreSnapshot): string {
@@ -158,17 +251,7 @@ function routeHeading(route: AppRoute, store: StoreSnapshot): string {
 
 function routeQueryBadges(route: AppRoute): Array<{ key: string; value: string }> {
   const chips: Array<{ key: string; value: string }> = [];
-  if (route.kind === "active") {
-    if (route.layout) chips.push({ key: "layout", value: route.layout });
-    if (route.group) chips.push({ key: "group", value: route.group });
-    if (route.order) chips.push({ key: "order", value: route.order });
-    if (route.priority?.length) chips.push({ key: "priority", value: route.priority.join(",") });
-    if (route.epic?.length) chips.push({ key: "epic", value: route.epic.join(",") });
-    if (route.label?.length) chips.push({ key: "label", value: route.label.join(",") });
-    if (route.agent) chips.push({ key: "agent", value: "1" });
-    if (route.blocked) chips.push({ key: "blocked", value: "1" });
-    if (route.q) chips.push({ key: "q", value: route.q });
-  } else if (route.kind === "inbox" && route.view) {
+  if (route.kind === "inbox" && route.view) {
     chips.push({ key: "view", value: route.view });
   } else if (route.kind === "epics") {
     if (route.status) chips.push({ key: "status", value: route.status });
@@ -177,9 +260,6 @@ function routeQueryBadges(route: AppRoute): Array<{ key: string; value: string }
     chips.push({ key: "q", value: route.q });
   } else if (route.kind === "settings" && route.section) {
     chips.push({ key: "section", value: `#${route.section}` });
-  } else if (route.kind === "task") {
-    chips.push({ key: "repo", value: route.repo });
-    chips.push({ key: "mode", value: route.full ? "full page" : "split pane" });
   }
   return chips;
 }
@@ -200,19 +280,19 @@ export function AppShell({
   onUpsertLabel,
   onAttachRepo,
   onPatchRepo,
+  onAddTaskNote,
   onDismissToast,
   onPushToast,
   onPushErrorToast,
 }: AppShellProps) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
-    () => loadUiPrefs().sidebarCollapsed,
-  );
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [repoSwitcherOpen, setRepoSwitcherOpen] = useState(false);
   const [syncAnchor, setSyncAnchor] = useState<HTMLElement | null>(null);
   const [appearanceAnchor, setAppearanceAnchor] = useState<HTMLElement | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>("command");
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
   const [captureOpen, setCaptureOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -221,9 +301,35 @@ export function AppShell({
   const [blockedPrompt, setBlockedPrompt] = useState<BlockedPromptState | null>(null);
   const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null);
 
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [visualTaskIds, setVisualTaskIds] = useState<string[]>([]);
+  const [activeTaskIds, setActiveTaskIds] = useState<string[]>([]);
+  const [bgRouteTick, setBgRouteTick] = useState(0);
+  const [overlayResetKey, setOverlayResetKey] = useState(0);
+
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [dragSplitWidth, setDragSplitWidth] = useState<number | null>(null);
+  const [measuredSplitWidth, setMeasuredSplitWidth] = useState<number>(
+    () => loadUiPrefs().splitWidth ?? 480,
+  );
+
   const [copiedCli, setCopiedCli] = useState(false);
+
+  const selectionAnchorRef = useRef<string | null>(null);
   const pendingChordRef = useRef<"g" | null>(null);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const taskDetailControllerRef = useRef<TaskDetailController | null>(null);
+  const splitPaneRef = useRef<HTMLElement | null>(null);
+  const splitDragRef = useRef<{ startX: number; startWidth: number; latestWidth: number } | null>(null);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  const confirmPromptRef = useRef<ConfirmPromptState | null>(confirmPrompt);
+  confirmPromptRef.current = confirmPrompt;
+
+  const updateUiPrefs = useCallback((patch: Partial<UiPrefs>) => {
+    const next = saveUiPrefs(patch);
+    setUiPrefs(next);
+  }, []);
 
   const clearChord = useCallback(() => {
     pendingChordRef.current = null;
@@ -233,19 +339,42 @@ export function AppShell({
     }
   }, []);
 
-  useEffect(() => () => clearChord(), [clearChord]);
+  useEffect(() => {
+    return () => {
+      clearChord();
+      splitDragCleanupRef.current?.();
+    };
+  }, [clearChord]);
 
   const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      saveUiPrefs({ sidebarCollapsed: next });
-      return next;
-    });
-  }, []);
+    updateUiPrefs({ sidebarCollapsed: !uiPrefs.sidebarCollapsed });
+  }, [uiPrefs.sidebarCollapsed, updateUiPrefs]);
 
   const hasRepos = store.repos.length > 0;
-  const openTask: TaskView | null = store.activeTask;
-  const explicitRepo = "repo" in route && route.kind !== "task" ? route.repo : undefined;
+  const openTask: TaskDetailModel | null = store.activeTask;
+  const isFirstRunEmpty =
+    store.loaded && !store.error && store.repos.length === 0 && route.kind !== "not_found";
+  const isTaskRoute = route.kind === "task";
+  const isFullTask = isTaskRoute && route.full && !isFirstRunEmpty;
+  const isSplitTask = isTaskRoute && !route.full && !isFirstRunEmpty;
+
+  const backgroundRoute = useMemo<AppRoute>(() => {
+    void bgRouteTick;
+    if (route.kind === "task") {
+      return resolveBackgroundFromHistory();
+    }
+    return route;
+  }, [route, bgRouteTick]);
+
+  const mainViewRoute = isFullTask ? route : backgroundRoute;
+  const effectiveActiveLayout =
+    mainViewRoute.kind === "active"
+      ? (mainViewRoute.layout ?? uiPrefs.activeLayout)
+      : uiPrefs.activeLayout;
+
+  const explicitRepo =
+    "repo" in mainViewRoute && mainViewRoute.kind !== "task" ? mainViewRoute.repo : undefined;
+
   const anyPopoverOpen = Boolean(
     repoSwitcherOpen || syncAnchor || appearanceAnchor || taskPicker || blockedPrompt,
   );
@@ -253,13 +382,79 @@ export function AppShell({
     store.authRequired || paletteOpen || captureOpen || attachOpen || shortcutsOpen || confirmPrompt,
   );
 
+  // Clear selection and focus when scope or primary view kind changes.
+  useEffect(() => {
+    setSelectedIds(new Set());
+    selectionAnchorRef.current = null;
+    setFocusedTaskId(null);
+  }, [store.scope, mainViewRoute.kind]);
+
+  // Clear visual/active task lists when leaving Active view.
+  useEffect(() => {
+    if (mainViewRoute.kind !== "active") {
+      setVisualTaskIds([]);
+      setActiveTaskIds([]);
+    }
+  }, [mainViewRoute.kind]);
+
+  // Prune selected IDs against tasks still visible in the current Active view.
+  useEffect(() => {
+    if (selectedIds.size === 0) return;
+    const valid = new Set(mainViewRoute.kind === "active" ? activeTaskIds : []);
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (valid.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) {
+      setSelectedIds(next);
+      if (next.size === 0) {
+        selectionAnchorRef.current = null;
+      }
+    }
+  }, [mainViewRoute.kind, activeTaskIds, selectedIds]);
+
+  // Prune focusedTaskId when it is no longer in visualTaskIds (unless currently open).
+  useEffect(() => {
+    if (mainViewRoute.kind !== "active" || !focusedTaskId) return;
+    if (openTask?.id === focusedTaskId) return;
+    if (!visualTaskIds.includes(focusedTaskId)) {
+      setFocusedTaskId(null);
+    }
+  }, [mainViewRoute.kind, focusedTaskId, visualTaskIds, openTask?.id]);
+
+  // Keep focusedTaskId synced when opening a task directly.
+  useEffect(() => {
+    if (openTask?.id) {
+      setFocusedTaskId(openTask.id);
+    }
+  }, [openTask?.id]);
+
+  // Observe split-pane width so aria-valuenow always reflects the live rendered width.
+  useEffect(() => {
+    if (!isSplitTask || !splitPaneRef.current) return;
+    const el = splitPaneRef.current;
+    const updateWidth = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setMeasuredSplitWidth(clampSplitWidth(w));
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isSplitTask, uiPrefs.splitWidth]);
+
   useEffect(() => {
     if (!store.authRequired) return;
+    setOverlayResetKey((k) => k + 1);
     setRepoSwitcherOpen(false);
     setSyncAnchor(null);
     setAppearanceAnchor(null);
     setTaskPicker(null);
     setBlockedPrompt(null);
+    confirmPromptRef.current?.onCancel?.();
     setConfirmPrompt(null);
     setPaletteOpen(false);
     setCaptureOpen(false);
@@ -286,6 +481,142 @@ export function AppShell({
   const describeTasks = (tasks: readonly TaskView[]) =>
     tasks.length === 1 ? tasks[0].display_id : `${tasks.length} tasks`;
 
+  // Carry any unsaved title, description, or blocked-reason text in the same PATCH.
+  const patchTasksWithPendingText = useCallback(
+    async (
+      taskIds: string[],
+      patchFor: (task: TaskView) => TaskPatchFields,
+      options?: PatchTasksOptions,
+    ): Promise<boolean> => {
+      const activeId = store.activeTask?.id ?? null;
+      const pendingText =
+        activeId && taskIds.includes(activeId)
+          ? (taskDetailControllerRef.current?.getPendingTextPatch() ?? {})
+          : {};
+      const hasPending = Boolean(activeId && Object.keys(pendingText).length > 0);
+
+      if (hasPending && activeId) {
+        taskDetailControllerRef.current?.markTextFieldsInFlight(activeId, pendingText, true);
+      }
+      try {
+        const ok = await onPatchTasks(
+          taskIds,
+          (task) => {
+            const propPatch = patchFor(task);
+            if (hasPending && task.id === activeId) {
+              return { ...pendingText, ...propPatch };
+            }
+            return propPatch;
+          },
+          options,
+        );
+
+        if (ok && hasPending && activeId) {
+          taskDetailControllerRef.current?.markTextFieldsSaved(activeId, pendingText);
+        }
+        return ok;
+      } finally {
+        if (hasPending && activeId) {
+          taskDetailControllerRef.current?.markTextFieldsInFlight(activeId, pendingText, false);
+        }
+      }
+    },
+    [store.activeTask?.id, onPatchTasks],
+  );
+
+  const flushBeforeLeaveTask = useCallback(async (): Promise<boolean> => {
+    const ctrl = taskDetailControllerRef.current;
+    if (!ctrl) return true;
+    return ctrl.flushPendingEdits();
+  }, []);
+
+  const navigateGuarded = useCallback(
+    async (target: NavigableRoute, options?: { replace?: boolean }): Promise<boolean> => {
+      const leavingCurrentTask =
+        route.kind === "task" &&
+        (target.kind !== "task" ||
+          target.repo !== route.repo ||
+          target.displayId !== route.displayId);
+      if (leavingCurrentTask) {
+        const ok = await flushBeforeLeaveTask();
+        if (!ok) return false;
+      }
+      onNavigate(target, options);
+      return true;
+    },
+    [route, flushBeforeLeaveTask, onNavigate],
+  );
+
+  const handleSelectScopeGuarded = useCallback(
+    (nextScope: string) => {
+      if (route.kind === "task" && nextScope !== "all" && nextScope !== route.repo) {
+        void flushBeforeLeaveTask().then((ok) => {
+          if (ok) onSelectScope(nextScope);
+        });
+        return;
+      }
+      onSelectScope(nextScope);
+    },
+    [route, flushBeforeLeaveTask, onSelectScope],
+  );
+
+  const closeTaskPane = useCallback(async () => {
+    const ok = await flushBeforeLeaveTask();
+    if (!ok) return;
+    const bg = resolveBackgroundFromHistory();
+    onNavigate(bg);
+  }, [flushBeforeLeaveTask, onNavigate]);
+
+  const toggleFullPage = useCallback(async () => {
+    if (route.kind !== "task") return;
+    const ok = await flushBeforeLeaveTask();
+    if (!ok) return;
+    onNavigate({ ...route, full: !route.full }, { replace: true });
+  }, [route, flushBeforeLeaveTask, onNavigate]);
+
+  const handleOpenTask = useCallback(
+    (task: TaskView, full: boolean) => {
+      void navigateGuarded({
+        kind: "task",
+        repo: task.repo_id,
+        displayId: task.display_id,
+        full,
+      });
+    },
+    [navigateGuarded],
+  );
+
+  const handleUpdateActiveRoute = useCallback(
+    (nextActive: ActiveRoute, options?: { replace?: boolean }) => {
+      if (route.kind === "task" && !route.full) {
+        const nextBgUrl = formatRoute(nextActive);
+        window.history.replaceState({ backgroundUrl: nextBgUrl }, "", currentBrowserUrl());
+        setBgRouteTick((n) => n + 1);
+        return;
+      }
+      onNavigate(nextActive, options);
+    },
+    [route, onNavigate],
+  );
+
+  const handleToggleSelect = useCallback(
+    (taskId: string, shiftKey: boolean) => {
+      setSelectedIds((cur) => {
+        const next = new Set(cur);
+        if (shiftKey && selectionAnchorRef.current) {
+          const range = selectVisualRange(visualTaskIds, selectionAnchorRef.current, taskId);
+          for (const id of range) next.add(id);
+        } else {
+          if (next.has(taskId)) next.delete(taskId);
+          else next.add(taskId);
+          selectionAnchorRef.current = next.size > 0 ? taskId : null;
+        }
+        return next;
+      });
+    },
+    [visualTaskIds],
+  );
+
   const applyStatusChange = useCallback(
     (
       taskIds: string[],
@@ -303,7 +634,7 @@ export function AppShell({
       if (status === "ready" || status === "on_hold") {
         const claimed = targets.filter((t) => t.active_agent !== null);
         if (claimed.length > 0) {
-          const destLabel = STATUS_LABELS[status];
+          const destLabel = BOARD_STATUS_LABELS[status];
           const singleClaimed = claimed.length === 1 ? claimed[0] : null;
           const title = singleClaimed
             ? `Release ${singleClaimed.active_agent!.name}'s claim and move?`
@@ -314,11 +645,11 @@ export function AppShell({
           setConfirmPrompt({
             title,
             body,
-            confirmLabel: `Release and move`,
+            confirmLabel: "Release and move",
             danger: false,
             onConfirm: async () => {
               setConfirmPrompt(null);
-              await onPatchTasks(
+              await patchTasksWithPendingText(
                 targets.map((t) => t.id),
                 () => ({
                   status,
@@ -336,8 +667,8 @@ export function AppShell({
         }
       }
 
-      const destLabel = STATUS_LABELS[status];
-      void onPatchTasks(
+      const destLabel = BOARD_STATUS_LABELS[status];
+      void patchTasksWithPendingText(
         targets.map((t) => t.id),
         () => ({ status }),
         {
@@ -346,35 +677,81 @@ export function AppShell({
         },
       );
     },
-    [findTasks, onPatchTasks],
+    [findTasks, patchTasksWithPendingText],
   );
 
   const handleReleaseClaim = useCallback(
     (task: TaskView) => {
       if (!task.active_agent) return;
       const agentName = task.active_agent.name;
-      void onPatchTask(
-        task.id,
-        { active_agent: null },
+      void patchTasksWithPendingText(
+        [task.id],
+        () => ({ active_agent: null }),
         {
           toastMessage: `Released ${agentName} from ${task.display_id}`,
           undoMessage: `Restored ${agentName}'s claim on ${task.display_id}`,
         },
       );
     },
-    [onPatchTask],
+    [patchTasksWithPendingText],
   );
 
-  const handleOpenTask = useCallback(
-    (task: TaskView, full: boolean) => {
-      onNavigate({
-        kind: "task",
-        repo: task.repo_id,
-        displayId: task.display_id,
-        full,
-      });
+  const handlePostAndMarkReady = useCallback(
+    async (
+      task: TaskDetailModel,
+      noteBody: string,
+      onNotePosted: () => void,
+    ): Promise<boolean> => {
+      const execute = async (releaseClaim: boolean): Promise<boolean> => {
+        try {
+          await onAddTaskNote(task.id, { repo: task.repo_id, body: noteBody }, { silent: true });
+          onNotePosted();
+        } catch (err) {
+          onPushErrorToast(
+            `Couldn't post note on ${task.display_id}`,
+            err instanceof Error ? err.message : String(err),
+          );
+          return false;
+        }
+
+        const ok = await patchTasksWithPendingText(
+          [task.id],
+          () => ({
+            status: "ready",
+            blocked_reason: null,
+            ...(releaseClaim ? { active_agent: null } : {}),
+          }),
+          {
+            toastMessage: `Posted note and marked ${task.display_id} ready`,
+            undoMessage: `Restored ${task.display_id} status`,
+          },
+        );
+        return ok;
+      };
+
+      if (task.active_agent) {
+        return new Promise<boolean>((resolve) => {
+          setConfirmPrompt({
+            title: `Release ${task.active_agent!.name}'s claim and move?`,
+            body: `${task.display_id} is currently claimed by ${task.active_agent!.name} on ${task.active_agent!.machine}. Marking it Ready releases the claim so any agent can pick it up.`,
+            confirmLabel: "Post, release, and mark ready",
+            danger: false,
+            onConfirm: async () => {
+              setConfirmPrompt(null);
+              const done = await execute(true);
+              resolve(done);
+            },
+            onCancel: () => {
+              setConfirmPrompt(null);
+              resolve(false);
+            },
+          });
+        });
+      }
+
+      return execute(false);
     },
-    [onNavigate],
+    [onAddTaskNote, onPushErrorToast, patchTasksWithPendingText],
   );
 
   const handleOpenTaskPicker = useCallback(
@@ -399,6 +776,129 @@ export function AppShell({
     [onPushToast],
   );
 
+  const handleStepTask = useCallback(
+    (delta: 1 | -1) => {
+      if (visualTaskIds.length === 0) return;
+      const anchorId = focusedTaskId ?? openTask?.id ?? null;
+      const nextId = stepVisualFocus(visualTaskIds, anchorId, delta);
+      if (!nextId) return;
+
+      const applyFocus = () => {
+        setFocusedTaskId(nextId);
+        const targetEl = document.querySelector<HTMLElement>(
+          `[data-task-ulid="${CSS.escape(nextId)}"]`,
+        );
+        targetEl?.scrollIntoView({ block: "nearest" });
+      };
+
+      if (isSplitTask) {
+        const nextTask = findTasks([nextId])[0];
+        if (!nextTask) return;
+        void navigateGuarded(
+          {
+            kind: "task",
+            repo: nextTask.repo_id,
+            displayId: nextTask.display_id,
+            full: false,
+          },
+          { replace: true },
+        ).then((moved) => {
+          if (moved) applyFocus();
+        });
+        return;
+      }
+
+      applyFocus();
+    },
+    [visualTaskIds, focusedTaskId, openTask?.id, isSplitTask, findTasks, navigateGuarded],
+  );
+
+  const handleSearchMissing = useCallback((displayId: string) => {
+    setPaletteInitialQuery(displayId);
+    setPaletteMode("search");
+    setPaletteOpen(true);
+  }, []);
+
+  // Split pane pointer drag & keyboard resize handlers
+  const handleResizerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !splitPaneRef.current) return;
+    e.preventDefault();
+    splitDragCleanupRef.current?.();
+    const target = e.currentTarget;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic pointer capture errors
+    }
+    const startX = e.clientX;
+    const startWidth = splitPaneRef.current.getBoundingClientRect().width;
+    const initialClamped = clampSplitWidth(startWidth);
+    splitDragRef.current = { startX, startWidth, latestWidth: initialClamped };
+    setDraggingSplit(true);
+    setDragSplitWidth(initialClamped);
+
+    const onMove = (ev: PointerEvent) => {
+      if (!splitDragRef.current) return;
+      const nextWidth = clampSplitWidth(
+        splitDragRef.current.startWidth + (splitDragRef.current.startX - ev.clientX),
+      );
+      splitDragRef.current.latestWidth = nextWidth;
+      setMeasuredSplitWidth(nextWidth);
+      setDragSplitWidth(nextWidth);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      splitDragCleanupRef.current = null;
+    };
+
+    const onEnd = () => {
+      const finalWidth = splitDragRef.current?.latestWidth ?? null;
+      splitDragRef.current = null;
+      setDraggingSplit(false);
+      setDragSplitWidth(null);
+      cleanup();
+      if (finalWidth !== null) {
+        updateUiPrefs({ splitWidth: finalWidth });
+      }
+    };
+
+    splitDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
+
+  const handleResizerKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 60 : 20;
+    const current = uiPrefs.splitWidth ?? measuredSplitWidth;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = clampSplitWidth(current + step);
+      setMeasuredSplitWidth(next);
+      updateUiPrefs({ splitWidth: next });
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = clampSplitWidth(current - step);
+      setMeasuredSplitWidth(next);
+      updateUiPrefs({ splitWidth: next });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      setMeasuredSplitWidth(SPLIT_MAX_WIDTH);
+      updateUiPrefs({ splitWidth: SPLIT_MAX_WIDTH });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      setMeasuredSplitWidth(SPLIT_MIN_WIDTH);
+      updateUiPrefs({ splitWidth: SPLIT_MIN_WIDTH });
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (store.authRequired) return;
@@ -406,6 +906,13 @@ export function AppShell({
       const domOverlayOpen = Boolean(
         document.querySelector('[role="dialog"], [role="alertdialog"]'),
       );
+      const activeEl = document.activeElement;
+      const composerFocused =
+        activeEl instanceof HTMLElement && activeEl.hasAttribute("data-note-composer");
+      const effectiveView: ShortcutViewKind = (
+        isSplitTask ? backgroundRoute.kind : route.kind
+      ) as ShortcutViewKind;
+
       const action = resolveShortcut(
         {
           key: e.key,
@@ -417,12 +924,19 @@ export function AppShell({
           keyCode: e.keyCode,
         },
         {
-          view: route.kind as ShortcutViewKind,
+          view: effectiveView,
+          isBoard:
+            !isFullTask &&
+            mainViewRoute.kind === "active" &&
+            effectiveActiveLayout === "board",
           isEditable: isEditableElement(e.target),
           modalOpen: anyModalOpen || (!anyPopoverOpen && domOverlayOpen),
           popoverOpen: anyPopoverOpen,
-          splitPaneOpen: route.kind === "task" && !route.full,
+          splitPaneOpen: isSplitTask,
+          composerOpen: composerFocused,
           hasRepos,
+          selectedIds: Array.from(selectedIds),
+          focusedId: focusedTaskId,
           openTaskId: openTask?.id ?? null,
           pendingChord: pendingChordRef.current,
         },
@@ -434,15 +948,18 @@ export function AppShell({
         case "open_palette":
           e.preventDefault();
           clearChord();
+          setOverlayResetKey((k) => k + 1);
           setRepoSwitcherOpen(false);
           setSyncAnchor(null);
           setAppearanceAnchor(null);
           setTaskPicker(null);
           setBlockedPrompt(null);
+          confirmPromptRef.current?.onCancel?.();
           setConfirmPrompt(null);
           setCaptureOpen(false);
           setAttachOpen(false);
           setShortcutsOpen(false);
+          setPaletteInitialQuery("");
           setPaletteMode(action.mode);
           setPaletteOpen(true);
           break;
@@ -469,6 +986,7 @@ export function AppShell({
             if (filterEl) {
               filterEl.focus();
             } else {
+              setPaletteInitialQuery("");
               setPaletteMode("search");
               setPaletteOpen(true);
             }
@@ -491,29 +1009,29 @@ export function AppShell({
         case "close_modal":
           e.preventDefault();
           clearChord();
+          confirmPrompt?.onCancel?.();
           setConfirmPrompt(null);
           setPaletteOpen(false);
           setCaptureOpen(false);
           setAttachOpen(false);
           setShortcutsOpen(false);
           break;
-        case "close_split_pane": {
+        case "close_split_pane":
           e.preventDefault();
           clearChord();
-          const bgUrl = readBackgroundUrl(window.history.state);
-          const bgRoute = bgUrl ? parseRoute(bgUrl) : null;
-          if (bgRoute && bgRoute.kind !== "not_found" && bgRoute.kind !== "task") {
-            onNavigate(bgRoute);
-          } else {
-            onNavigate({ kind: "active" });
-          }
+          void closeTaskPane();
           break;
-        }
+        case "clear_selection":
+          e.preventDefault();
+          clearChord();
+          setSelectedIds(new Set());
+          selectionAnchorRef.current = null;
+          break;
         case "toggle_full_page":
           if (route.kind === "task") {
             e.preventDefault();
             clearChord();
-            onNavigate({ ...route, full: !route.full });
+            void toggleFullPage();
           }
           break;
         case "start_chord":
@@ -531,13 +1049,56 @@ export function AppShell({
         case "navigate":
           e.preventDefault();
           clearChord();
-          onNavigate(explicitRepo ? { kind: action.target, repo: explicitRepo } : { kind: action.target });
+          void navigateGuarded(
+            explicitRepo ? { kind: action.target, repo: explicitRepo } : { kind: action.target },
+          );
           break;
-        case "open_picker":
+        case "move_focus":
+          if (visualTaskIds.length > 0) {
+            e.preventDefault();
+            clearChord();
+            handleStepTask(action.delta);
+          }
+          break;
+        case "open_focused": {
+          if (
+            e.key === "Enter" &&
+            e.target instanceof HTMLElement &&
+            e.target.closest("button, a, [role='button'], [role='separator']")
+          ) {
+            return;
+          }
+          const targetTask = focusedTaskId ? findTasks([focusedTaskId])[0] : null;
+          if (targetTask) {
+            e.preventDefault();
+            clearChord();
+            handleOpenTask(targetTask, false);
+          }
+          break;
+        }
+        case "toggle_select_focused":
           e.preventDefault();
           clearChord();
-          setTaskPicker({ field: action.field, taskIds: action.targetIds, anchor: null });
+          handleToggleSelect(action.taskId, false);
           break;
+        case "move_board_column": {
+          const task = findTasks([action.taskId])[0];
+          if (!task) return;
+          const nextStatus = nextBoardColumnStatus(task.status, action.delta, uiPrefs.showHoldCol);
+          if (!nextStatus) return;
+          e.preventDefault();
+          clearChord();
+          const anchor = resolvePickerAnchor("focused", [task.id], "status");
+          applyStatusChange([task.id], nextStatus, anchor);
+          break;
+        }
+        case "open_picker": {
+          e.preventDefault();
+          clearChord();
+          const anchor = resolvePickerAnchor(action.source, action.targetIds, action.field);
+          setTaskPicker({ field: action.field, taskIds: action.targetIds, anchor });
+          break;
+        }
         default:
           break;
       }
@@ -547,14 +1108,31 @@ export function AppShell({
   }, [
     store.authRequired,
     route,
+    backgroundRoute.kind,
+    mainViewRoute.kind,
+    isSplitTask,
+    isFullTask,
+    effectiveActiveLayout,
     anyModalOpen,
     anyPopoverOpen,
     hasRepos,
     explicitRepo,
+    selectedIds,
+    focusedTaskId,
     openTask?.id,
+    visualTaskIds.length,
+    uiPrefs.showHoldCol,
+    confirmPrompt,
     clearChord,
     toggleSidebar,
-    onNavigate,
+    closeTaskPane,
+    toggleFullPage,
+    navigateGuarded,
+    handleStepTask,
+    findTasks,
+    handleOpenTask,
+    handleToggleSelect,
+    applyStatusChange,
   ]);
 
   const closeSync = useCallback(() => {
@@ -583,15 +1161,15 @@ export function AppShell({
       ? store.epics
       : store.epics.filter((e) => e.repo_id === store.scope);
 
-  const heading = routeHeading(route, store);
-  const queryBadges = routeQueryBadges(route);
+  const heading = routeHeading(mainViewRoute, store);
+  const queryBadges = routeQueryBadges(mainViewRoute);
   const nowHref = formatRoute({ kind: "now" });
   const settingsReposTarget: NavigableRoute = { kind: "settings", section: "repos" };
 
   const handleLinkClick = (target: NavigableRoute) => (e: MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
-      onNavigate(target);
+      void navigateGuarded(target);
     }
   };
 
@@ -609,11 +1187,21 @@ export function AppShell({
   }, [pickerTargets]);
 
   const pickerRepoLabels = useMemo(() => {
-    if (!pickerRepoId) return [];
-    const fromStore = store.labels.filter((l) => l.repo_id === pickerRepoId);
-    if (fromStore.length > 0) return fromStore;
-    return store.repos.find((r) => r.id === pickerRepoId)?.labels ?? [];
-  }, [pickerRepoId, store.labels, store.repos]);
+    const repoIds = new Set(pickerTargets.map((t) => t.repo_id));
+    const map = new Map<string, LabelView>();
+    for (const l of store.labels) {
+      if (repoIds.has(l.repo_id) && !map.has(l.name)) {
+        map.set(l.name, l);
+      }
+    }
+    for (const repoId of repoIds) {
+      const repo = store.repos.find((r) => r.id === repoId);
+      for (const l of repo?.labels ?? []) {
+        if (!map.has(l.name)) map.set(l.name, l);
+      }
+    }
+    return Array.from(map.values());
+  }, [pickerTargets, store.labels, store.repos]);
 
   const pickerConfig = useMemo<{
     title: string;
@@ -626,29 +1214,33 @@ export function AppShell({
     emptyText: string;
   } | null>(() => {
     if (!taskPicker || !pickerPrimaryTask) return null;
+    const many = pickerTargets.length > 1;
 
     if (taskPicker.field === "status") {
       return {
         title: "Status",
-        placeholder: "Set status…",
+        placeholder: many ? `Set status of ${pickerTargets.length} tasks…` : "Set status…",
         shortcutHint: "S",
         mode: "single",
         enableNumberShortcuts: true,
         options: ALL_STATUSES.map((st, idx) => ({
           value: st,
-          label: STATUS_LABELS[st],
+          label: BOARD_STATUS_LABELS[st],
           icon: <StatusIcon status={st} size={13} />,
           shortcutDigit: String(idx + 1),
         })),
-        selectedValues: [pickerPrimaryTask.status],
+        selectedValues: pickerTargets.every((t) => t.status === pickerPrimaryTask.status)
+          ? [pickerPrimaryTask.status]
+          : [],
         emptyText: "No matching statuses",
       };
     }
 
     if (taskPicker.field === "priority") {
+      const samePriority = pickerTargets.every((t) => t.priority === pickerPrimaryTask.priority);
       return {
         title: "Priority",
-        placeholder: "Set priority…",
+        placeholder: many ? `Set priority of ${pickerTargets.length} tasks…` : "Set priority…",
         shortcutHint: "P",
         mode: "single",
         enableNumberShortcuts: true,
@@ -666,9 +1258,9 @@ export function AppShell({
             shortcutDigit: "5",
           },
         ],
-        selectedValues: [
-          pickerPrimaryTask.priority === null ? "none" : String(pickerPrimaryTask.priority),
-        ],
+        selectedValues: samePriority
+          ? [pickerPrimaryTask.priority === null ? "none" : String(pickerPrimaryTask.priority)]
+          : [],
         emptyText: "No matching priorities",
       };
     }
@@ -677,9 +1269,10 @@ export function AppShell({
       const eligibleEpics = pickerRepoId
         ? store.epics.filter((e) => e.repo_id === pickerRepoId)
         : [];
+      const sameEpic = pickerTargets.every((t) => t.epic_id === pickerPrimaryTask.epic_id);
       return {
         title: "Epic",
-        placeholder: "Move to epic…",
+        placeholder: many ? `Move ${pickerTargets.length} tasks to epic…` : "Move to epic…",
         shortcutHint: "E",
         mode: "single",
         enableNumberShortcuts: false,
@@ -695,24 +1288,29 @@ export function AppShell({
             icon: <EpicIcon status={ep.status} color={ep.color} size={13} />,
           })),
         ],
-        selectedValues: [pickerPrimaryTask.epic_id ?? ""],
-        emptyText: "No matching epics",
+        selectedValues: sameEpic ? [pickerPrimaryTask.epic_id ?? ""] : [],
+        emptyText: pickerRepoId ? "No matching epics" : "Select tasks from one repository",
       };
     }
 
     // Labels (multi-select)
     const known = new Map<string, LabelView>();
     for (const l of pickerRepoLabels) known.set(l.name, l);
-    for (const name of pickerPrimaryTask.labels) {
-      if (!known.has(name)) {
-        known.set(name, {
-          repo_id: pickerPrimaryTask.repo_id,
-          name,
-          color: defaultLabelColor(name),
-          task_count: 0,
-        });
+    for (const task of pickerTargets) {
+      for (const name of task.labels) {
+        if (!known.has(name)) {
+          known.set(name, {
+            repo_id: task.repo_id,
+            name,
+            color: defaultLabelColor(name),
+            task_count: 0,
+          });
+        }
       }
     }
+    const commonLabels = Array.from(known.keys()).filter((name) =>
+      pickerTargets.every((t) => t.labels.includes(name)),
+    );
     return {
       title: "Labels",
       placeholder: "Filter or create label…",
@@ -725,10 +1323,10 @@ export function AppShell({
         icon: <span className="label-dot" style={{ background: l.color }} aria-hidden="true" />,
         meta: l.task_count > 0 ? <span className="mono">{l.task_count}</span> : undefined,
       })),
-      selectedValues: pickerPrimaryTask.labels,
+      selectedValues: commonLabels,
       emptyText: "No matching labels",
     };
-  }, [taskPicker, pickerPrimaryTask, pickerRepoId, store.epics, pickerRepoLabels]);
+  }, [taskPicker, pickerTargets, pickerPrimaryTask, pickerRepoId, store.epics, pickerRepoLabels]);
 
   const handleTaskPickerSelect = (val: string) => {
     if (!taskPicker || pickerTargets.length === 0) return;
@@ -742,7 +1340,7 @@ export function AppShell({
     if (taskPicker.field === "priority") {
       const nextPri: Priority | null = val === "none" ? null : (Number(val) as Priority);
       const label = nextPri === null ? "None" : PRIORITY_LABELS[nextPri];
-      void onPatchTasks(ids, () => ({ priority: nextPri }), {
+      void patchTasksWithPendingText(ids, () => ({ priority: nextPri }), {
         toastMessage: `Set priority to ${label} on ${describeTasks(pickerTargets)}`,
         undoMessage: `Restored priority on ${describeTasks(pickerTargets)}`,
       });
@@ -752,7 +1350,7 @@ export function AppShell({
     if (taskPicker.field === "epic") {
       const nextEpicId = val || null;
       const epic = nextEpicId ? store.epics.find((e) => e.id === nextEpicId) : null;
-      void onPatchTasks(ids, () => ({ epic_id: nextEpicId }), {
+      void patchTasksWithPendingText(ids, () => ({ epic_id: nextEpicId }), {
         toastMessage: epic
           ? `Moved ${describeTasks(pickerTargets)} to ${epic.title}`
           : `Removed epic from ${describeTasks(pickerTargets)}`,
@@ -761,19 +1359,19 @@ export function AppShell({
       return;
     }
 
-    // Labels toggle (multi-select)
-    const primaryHas = pickerTargets[0].labels.includes(val);
-    void onPatchTasks(
+    // Labels toggle (multi-select): remove if all targets have it, else add to missing targets.
+    const allHave = pickerTargets.every((t) => t.labels.includes(val));
+    void patchTasksWithPendingText(
       ids,
       (t) => ({
-        labels: primaryHas
+        labels: allHave
           ? t.labels.filter((l) => l !== val)
           : t.labels.includes(val)
             ? t.labels
             : [...t.labels, val],
       }),
       {
-        toastMessage: primaryHas
+        toastMessage: allHave
           ? `Removed label ${val} from ${describeTasks(pickerTargets)}`
           : `Added label ${val} to ${describeTasks(pickerTargets)}`,
         undoMessage: `Restored labels on ${describeTasks(pickerTargets)}`,
@@ -793,7 +1391,7 @@ export function AppShell({
       return;
     }
     const ids = pickerTargets.map((t) => t.id);
-    await onPatchTasks(
+    await patchTasksWithPendingText(
       ids,
       (t) => ({ labels: t.labels.includes(name) ? t.labels : [...t.labels, name] }),
       {
@@ -803,17 +1401,38 @@ export function AppShell({
     );
   };
 
-  const isFirstRunEmpty =
-    store.loaded && !store.error && store.repos.length === 0 && route.kind !== "not_found";
+  const selectedTasksList = useMemo(
+    () => findTasks(Array.from(selectedIds)),
+    [selectedIds, findTasks],
+  );
+  const canBulkEditEpic = useMemo(() => {
+    if (selectedTasksList.length === 0) return false;
+    const firstRepo = selectedTasksList[0].repo_id;
+    return selectedTasksList.every((t) => t.repo_id === firstRepo);
+  }, [selectedTasksList]);
+
+  const paletteContextTask = useMemo(() => {
+    if (focusedTaskId) {
+      const focused = findTasks([focusedTaskId])[0];
+      if (focused) return focused;
+    }
+    return openTask;
+  }, [focusedTaskId, findTasks, openTask]);
+
+  const effectiveSplitWidth = dragSplitWidth ?? uiPrefs.splitWidth;
+  const splitPaneStyle: CSSProperties | undefined =
+    effectiveSplitWidth !== null
+      ? ({ "--split-user-w": `${effectiveSplitWidth}px` } as CSSProperties)
+      : undefined;
 
   const cliAttachHint = "tuhdoo repo add <path>";
 
   return (
     <>
       <div className="repo-top-bar" aria-hidden="true" />
-      <div className={`app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+      <div className={`app-shell${uiPrefs.sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
         <Sidebar
-          route={route}
+          route={mainViewRoute}
           repos={store.repos}
           epics={store.epics}
           tasks={store.tasks}
@@ -821,10 +1440,10 @@ export function AppShell({
           repoSwitcherOpen={repoSwitcherOpen}
           onRepoSwitcherOpenChange={setRepoSwitcherOpen}
           offline={offline}
-          collapsed={sidebarCollapsed}
+          collapsed={uiPrefs.sidebarCollapsed}
           appearance={appearance}
-          onNavigate={onNavigate}
-          onSelectScope={onSelectScope}
+          onNavigate={(target) => void navigateGuarded(target)}
+          onSelectScope={handleSelectScopeGuarded}
           onOpenSync={(anchor) => {
             setAppearanceAnchor(null);
             setSyncAnchor((cur) => (cur ? null : anchor));
@@ -854,278 +1473,334 @@ export function AppShell({
               </div>
             )}
 
-            <header className="view-header">
-              <div className="vh-left">
-                <Tooltip label="Expand sidebar" shortcut="[" placement="bottom">
-                  <button
-                    type="button"
-                    className="icon-btn sidebar-open-btn"
-                    aria-label="Expand sidebar"
-                    onClick={toggleSidebar}
-                  >
-                    <SidebarIcon size={14} />
-                  </button>
-                </Tooltip>
-                <h1 className="vh-title">{isFirstRunEmpty ? "Welcome to tuhdoo" : heading}</h1>
-                {!isFirstRunEmpty && route.kind !== "not_found" && store.repos.length > 0 && (
-                  currentRepo ? (
-                    <span className="vh-repo">
-                      <span className="vh-sep" aria-hidden="true">·</span>
-                      {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
-                      <span>{currentRepo.name}</span>
-                    </span>
-                  ) : (
-                    <span className="vh-sub">· All repos</span>
-                  )
-                )}
-                {!isFirstRunEmpty && route.kind === "now" && store.loaded && (
-                  <div className="kpi-strip">
-                    {liveCount > 0 && (
-                      <span className="kpi-pill is-live">
-                        <span className="live-dot" aria-hidden="true" />
-                        {liveCount} working
-                      </span>
-                    )}
-                    {blockedCount > 0 && (
-                      <span className="kpi-pill is-warn">{blockedCount} need you</span>
-                    )}
-                    {inboxCount > 0 && <span className="kpi-pill">{inboxCount} to triage</span>}
-                    <span className="kpi-pill">{readyCount} ready</span>
-                  </div>
-                )}
-              </div>
-              <div className="vh-right">
-                {!isFirstRunEmpty && (
-                  <>
-                    <Tooltip label="Command palette" shortcut="⌘K" placement="bottom">
-                      <Button
-                        variant="icon"
-                        aria-label="Command palette"
-                        onClick={() => {
-                          setPaletteMode("command");
-                          setPaletteOpen(true);
-                        }}
+            {isFullTask && route.kind === "task" ? (
+              <TaskDetail
+                mode="full"
+                task={store.activeTask}
+                notFound={store.activeTaskNotFound}
+                missingDisplayId={route.displayId}
+                missingRepoId={route.repo}
+                allTasks={store.tasks}
+                repos={store.repos}
+                labelsCatalog={store.labels}
+                scope={store.scope}
+                visualTaskIds={visualTaskIds}
+                overlayResetKey={overlayResetKey}
+                controllerRef={taskDetailControllerRef}
+                onClose={() => void closeTaskPane()}
+                onToggleFull={() => void toggleFullPage()}
+                onStepTask={handleStepTask}
+                onOpenTask={(t) => handleOpenTask(t, true)}
+                onOpenPicker={handleOpenTaskPicker}
+                onRequestStatusChange={(t, nextStatus, anchor) =>
+                  applyStatusChange([t.id], nextStatus, anchor)
+                }
+                onReleaseClaim={handleReleaseClaim}
+                onCopyTaskLink={handleCopyTaskLink}
+                onSearchMissing={handleSearchMissing}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onPatchTask={onPatchTask}
+                onAddTaskNote={onAddTaskNote}
+                onPostAndMarkReady={handlePostAndMarkReady}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "active" ? (
+              <ActiveView
+                route={mainViewRoute}
+                store={store}
+                uiPrefs={uiPrefs}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                selectedIds={selectedIds}
+                overlayResetKey={overlayResetKey}
+                onUpdateRoute={handleUpdateActiveRoute}
+                onUpdateUiPrefs={updateUiPrefs}
+                onVisualOrderChange={setVisualTaskIds}
+                onActiveTaskIdsChange={setActiveTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenCapture={() => setCaptureOpen(true)}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onToggleSelect={handleToggleSelect}
+                onMoveStatus={(taskId, nextStatus, anchor) =>
+                  applyStatusChange([taskId], nextStatus, anchor)
+                }
+                onOpenPicker={handleOpenTaskPicker}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : (
+              <>
+                <header className="view-header">
+                  <div className="vh-left">
+                    <Tooltip label="Expand sidebar" shortcut="[" placement="bottom">
+                      <button
+                        type="button"
+                        className="icon-btn sidebar-open-btn"
+                        aria-label="Expand sidebar"
+                        onClick={toggleSidebar}
                       >
-                        <SearchIcon size={14} />
-                      </Button>
+                        <SidebarIcon size={14} />
+                      </button>
                     </Tooltip>
-                    {hasRepos && (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => setCaptureOpen(true)}
-                      >
-                        <PlusIcon size={12} />
-                        <span>New</span>
-                        <Kbd onAccent>C</Kbd>
-                      </Button>
-                    )}
-                  </>
-                )}
-              </div>
-            </header>
-
-            <div className="view-scroll">
-              {route.kind === "not_found" ? (
-                <EmptyState
-                  icon={<SearchIcon size={20} />}
-                  title="Page not found"
-                  description={
-                    <>
-                      No view matches <span className="mono">{route.path}</span>.
-                    </>
-                  }
-                  action={
-                    <a
-                      className="btn btn-primary"
-                      href={nowHref}
-                      onClick={handleLinkClick({ kind: "now" })}
-                    >
-                      Back to Now
-                    </a>
-                  }
-                />
-              ) : isFirstRunEmpty ? (
-                <div className="welcome-state">
-                  <div className="auth-brand-badge welcome-brand-badge">
-                    <BrandMark size={28} />
-                  </div>
-                  <h2 className="display welcome-title">Attach your first repository</h2>
-                  <p className="welcome-desc">
-                    Tasks, epics, and agent notes live in a hidden Git ref (
-                    <code className="mono">refs/tuhdoo/data</code>) with zero files committed to
-                    your working tree.
-                  </p>
-                  <Button variant="primary" onClick={() => setAttachOpen(true)}>
-                    <PlusIcon size={14} />
-                    <span>Attach repository</span>
-                  </Button>
-                  <div className="welcome-cli">
-                    <span className="section-eyebrow">Or attach from your terminal</span>
-                    <div className="cli-snippet">
-                      <code className="mono">{cliAttachHint}</code>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(cliAttachHint);
-                          setCopiedCli(true);
-                          window.setTimeout(() => setCopiedCli(false), 1500);
-                        }}
-                      >
-                        {copiedCli ? "Copied" : "Copy"}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="placeholder-wrap">
-                  <section className="panel-card" aria-label={`${heading} workspace summary`}>
-                    <div className="section-eyebrow">{heading}</div>
-                    <h2 className="placeholder-heading">
-                      {store.loaded
-                        ? route.kind === "task" && store.activeTask
-                          ? `${store.activeTask.display_id}: ${store.activeTask.title}`
-                          : currentRepo
-                            ? `${currentRepo.name} (${currentRepo.prefix})`
-                            : store.repos.length > 0
-                              ? `All repositories (${store.repos.length})`
-                              : "No repositories attached"
-                        : "Loading workspace…"}
-                    </h2>
-                    <p className="placeholder-desc">
-                      {route.kind === "task"
-                        ? store.activeTaskNotFound
-                          ? `Task ${route.displayId} was not found in ${route.repo}.`
-                          : store.activeTask
-                            ? store.activeTask.blocked_reason
-                              ? `Blocked: ${store.activeTask.blocked_reason}`
-                              : store.activeTask.active_agent
-                                ? `Claimed by ${store.activeTask.active_agent.name} on ${store.activeTask.active_agent.machine}`
-                                : `Status: ${STATUS_LABELS[store.activeTask.status]}`
-                            : `Loading ${route.displayId} from ${route.repo}…`
-                        : route.kind === "epic"
-                          ? store.activeEpicNotFound
-                            ? `Epic ${route.id} was not found.`
-                            : store.activeEpic
-                              ? `${store.activeEpic.title} (${store.activeEpic.done_count}/${store.activeEpic.total_count} done)`
-                              : `Loading epic ${route.id}…`
-                          : store.error
-                            ? `Error loading workspace: ${store.error}`
-                            : "Workspace shell connected to the live daemon store."}
-                    </p>
-
-                    {route.kind === "task" && store.activeTask && (
-                      <div className="prop-pills">
-                        <button
-                          type="button"
-                          className="prop-pill"
-                          aria-haspopup="listbox"
-                          onClick={(e) =>
-                            handleOpenTaskPicker(store.activeTask!, "status", e.currentTarget)
-                          }
-                        >
-                          <StatusIcon status={store.activeTask.status} size={13} />
-                          <span>{STATUS_LABELS[store.activeTask.status]}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="prop-pill"
-                          aria-haspopup="listbox"
-                          onClick={(e) =>
-                            handleOpenTaskPicker(store.activeTask!, "priority", e.currentTarget)
-                          }
-                        >
-                          <PriorityIcon priority={store.activeTask.priority} size={13} />
-                          <span>
-                            {store.activeTask.priority === null
-                              ? "No priority"
-                              : PRIORITY_LABELS[store.activeTask.priority]}
+                    <h1 className="vh-title">{isFirstRunEmpty ? "Welcome to tuhdoo" : heading}</h1>
+                    {!isFirstRunEmpty &&
+                      mainViewRoute.kind !== "not_found" &&
+                      store.repos.length > 0 &&
+                      (currentRepo ? (
+                        <span className="vh-repo">
+                          <span className="vh-sep" aria-hidden="true">
+                            ·
                           </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="prop-pill"
-                          aria-haspopup="listbox"
-                          onClick={(e) =>
-                            handleOpenTaskPicker(store.activeTask!, "epic", e.currentTarget)
-                          }
-                        >
-                          <EpicIcon color={store.activeTask.epic_color} size={13} />
-                          <span>{store.activeTask.epic_title ?? "No epic"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="prop-pill"
-                          aria-haspopup="listbox"
-                          onClick={(e) =>
-                            handleOpenTaskPicker(store.activeTask!, "labels", e.currentTarget)
-                          }
-                        >
-                          <PlusIcon size={11} />
-                          <span>Labels ({store.activeTask.labels.length})</span>
-                        </button>
-                        {store.activeTask.labels.map((name) => {
-                          const def = store.labels.find(
-                            (l) => l.repo_id === store.activeTask!.repo_id && l.name === name,
-                          );
-                          return (
-                            <LabelChip
-                              key={name}
-                              name={name}
-                              color={def?.color ?? defaultLabelColor(name)}
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {queryBadges.length > 0 && (
-                      <div className="route-meta-list">
-                        {queryBadges.map((b) => (
-                          <span key={b.key} className="route-meta-chip mono">
-                            {b.key}={b.value}
+                          {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
+                          <span>{currentRepo.name}</span>
+                        </span>
+                      ) : (
+                        <span className="vh-sub">· All repos</span>
+                      ))}
+                    {!isFirstRunEmpty && mainViewRoute.kind === "now" && store.loaded && (
+                      <div className="kpi-strip">
+                        {liveCount > 0 && (
+                          <span className="kpi-pill is-live">
+                            <span className="live-dot" aria-hidden="true" />
+                            {liveCount} working
                           </span>
-                        ))}
+                        )}
+                        {blockedCount > 0 && (
+                          <span className="kpi-pill is-warn">{blockedCount} need you</span>
+                        )}
+                        {inboxCount > 0 && <span className="kpi-pill">{inboxCount} to triage</span>}
+                        <span className="kpi-pill">{readyCount} ready</span>
                       </div>
                     )}
+                  </div>
+                  <div className="vh-right">
+                    {!isFirstRunEmpty && (
+                      <>
+                        <Tooltip label="Command palette" shortcut="⌘K" placement="bottom">
+                          <Button
+                            variant="icon"
+                            aria-label="Command palette"
+                            onClick={() => {
+                              setPaletteInitialQuery("");
+                              setPaletteMode("command");
+                              setPaletteOpen(true);
+                            }}
+                          >
+                            <SearchIcon size={14} />
+                          </Button>
+                        </Tooltip>
+                        {hasRepos && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => setCaptureOpen(true)}
+                          >
+                            <PlusIcon size={12} />
+                            <span className="btn-label-keep">New</span>
+                            <Kbd onAccent>C</Kbd>
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </header>
 
-                    <div className="placeholder-grid">
-                      <div className="stat-tile">
-                        <span className="stat-tile-label">Active</span>
-                        <span className="stat-tile-value">{activeCount}</span>
+                <div className="view-scroll">
+                  {mainViewRoute.kind === "not_found" ? (
+                    <EmptyState
+                      icon={<SearchIcon size={20} />}
+                      title="Page not found"
+                      description={
+                        <>
+                          No view matches <span className="mono">{mainViewRoute.path}</span>.
+                        </>
+                      }
+                      action={
+                        <a
+                          className="btn btn-primary"
+                          href={nowHref}
+                          onClick={handleLinkClick({ kind: "now" })}
+                        >
+                          Back to Now
+                        </a>
+                      }
+                    />
+                  ) : isFirstRunEmpty ? (
+                    <div className="welcome-state">
+                      <div className="auth-brand-badge welcome-brand-badge">
+                        <BrandMark size={28} />
                       </div>
-                      <div className="stat-tile">
-                        <span className="stat-tile-label">Inbox</span>
-                        <span className="stat-tile-value">{inboxCount}</span>
-                      </div>
-                      <div className="stat-tile">
-                        <span className="stat-tile-label">Epics</span>
-                        <span className="stat-tile-value">{scopedEpics.length}</span>
-                      </div>
-                      <div className="stat-tile">
-                        <span className="stat-tile-label">On hold</span>
-                        <span className="stat-tile-value">{holdCount}</span>
-                      </div>
-                      <div className="stat-tile">
-                        <span className="stat-tile-label">Done</span>
-                        <span className="stat-tile-value">{doneCount}</span>
+                      <h2 className="display welcome-title">Attach your first repository</h2>
+                      <p className="welcome-desc">
+                        Tasks, epics, and agent notes live in a hidden Git ref (
+                        <code className="mono">refs/tuhdoo/data</code>) with zero files committed to
+                        your working tree.
+                      </p>
+                      <Button variant="primary" onClick={() => setAttachOpen(true)}>
+                        <PlusIcon size={14} />
+                        <span>Attach repository</span>
+                      </Button>
+                      <div className="welcome-cli">
+                        <span className="section-eyebrow">Or attach from your terminal</span>
+                        <div className="cli-snippet">
+                          <code className="mono">{cliAttachHint}</code>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(cliAttachHint);
+                              setCopiedCli(true);
+                              window.setTimeout(() => setCopiedCli(false), 1500);
+                            }}
+                          >
+                            {copiedCli ? "Copied" : "Copy"}
+                          </Button>
+                        </div>
                       </div>
                     </div>
-                  </section>
+                  ) : (
+                    <div className="placeholder-wrap">
+                      <section className="panel-card" aria-label={`${heading} workspace summary`}>
+                        <div className="section-eyebrow">{heading}</div>
+                        <h2 className="placeholder-heading">
+                          {store.loaded
+                            ? currentRepo
+                              ? `${currentRepo.name} (${currentRepo.prefix})`
+                              : store.repos.length > 0
+                                ? `All repositories (${store.repos.length})`
+                                : "No repositories attached"
+                            : "Loading workspace…"}
+                        </h2>
+                        <p className="placeholder-desc">
+                          {mainViewRoute.kind === "epic"
+                            ? store.activeEpicNotFound
+                              ? `Epic ${mainViewRoute.id} was not found.`
+                              : store.activeEpic
+                                ? `${store.activeEpic.title} (${store.activeEpic.done_count}/${store.activeEpic.total_count} done)`
+                                : `Loading epic ${mainViewRoute.id}…`
+                            : store.error
+                              ? `Error loading workspace: ${store.error}`
+                              : "Workspace shell connected to the live daemon store."}
+                        </p>
+
+                        {queryBadges.length > 0 && (
+                          <div className="route-meta-list">
+                            {queryBadges.map((b) => (
+                              <span key={b.key} className="route-meta-chip mono">
+                                {b.key}={b.value}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="placeholder-grid">
+                          <div className="stat-tile">
+                            <span className="stat-tile-label">Active</span>
+                            <span className="stat-tile-value">{activeCount}</span>
+                          </div>
+                          <div className="stat-tile">
+                            <span className="stat-tile-label">Inbox</span>
+                            <span className="stat-tile-value">{inboxCount}</span>
+                          </div>
+                          <div className="stat-tile">
+                            <span className="stat-tile-label">Epics</span>
+                            <span className="stat-tile-value">{scopedEpics.length}</span>
+                          </div>
+                          <div className="stat-tile">
+                            <span className="stat-tile-label">On hold</span>
+                            <span className="stat-tile-value">{holdCount}</span>
+                          </div>
+                          <div className="stat-tile">
+                            <span className="stat-tile-label">Done</span>
+                            <span className="stat-tile-value">{doneCount}</span>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </main>
+
+          {isSplitTask && route.kind === "task" && (
+            <>
+              <div
+                className={`split-resizer${draggingSplit ? " dragging" : ""}`}
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="Resize task detail pane"
+                aria-valuemin={SPLIT_MIN_WIDTH}
+                aria-valuemax={SPLIT_MAX_WIDTH}
+                aria-valuenow={measuredSplitWidth}
+                onPointerDown={handleResizerPointerDown}
+                onKeyDown={handleResizerKeyDown}
+                onDoubleClick={() => updateUiPrefs({ splitWidth: null })}
+              />
+              <aside
+                ref={splitPaneRef}
+                className="split-pane"
+                aria-label="Task detail"
+                style={splitPaneStyle}
+              >
+                <TaskDetail
+                  mode="split"
+                  task={store.activeTask}
+                  notFound={store.activeTaskNotFound}
+                  missingDisplayId={route.displayId}
+                  missingRepoId={route.repo}
+                  allTasks={store.tasks}
+                  repos={store.repos}
+                  labelsCatalog={store.labels}
+                  scope={store.scope}
+                  visualTaskIds={visualTaskIds}
+                  overlayResetKey={overlayResetKey}
+                  controllerRef={taskDetailControllerRef}
+                  onClose={() => void closeTaskPane()}
+                  onToggleFull={() => void toggleFullPage()}
+                  onStepTask={handleStepTask}
+                  onOpenTask={(t) => handleOpenTask(t, false)}
+                  onOpenPicker={handleOpenTaskPicker}
+                  onRequestStatusChange={(t, nextStatus, anchor) =>
+                    applyStatusChange([t.id], nextStatus, anchor)
+                  }
+                  onReleaseClaim={handleReleaseClaim}
+                  onCopyTaskLink={handleCopyTaskLink}
+                  onSearchMissing={handleSearchMissing}
+                  onNavigate={(target) => void navigateGuarded(target)}
+                  onPatchTask={onPatchTask}
+                  onAddTaskNote={onAddTaskNote}
+                  onPostAndMarkReady={handlePostAndMarkReady}
+                  onPushErrorToast={onPushErrorToast}
+                />
+              </aside>
+            </>
+          )}
         </div>
       </div>
+
+      {!isFullTask && mainViewRoute.kind === "active" && (
+        <BulkActionBar
+          selectedCount={selectedIds.size}
+          canEditEpic={canBulkEditEpic}
+          onOpenPicker={(field, anchor) =>
+            setTaskPicker({ field, taskIds: Array.from(selectedIds), anchor })
+          }
+          onClear={() => {
+            setSelectedIds(new Set());
+            selectionAnchorRef.current = null;
+          }}
+        />
+      )}
 
       <SyncPopover
         anchor={syncAnchor}
         repos={store.repos}
         syncingRepoIds={store.syncingRepoIds}
         settingsHref={formatRoute(settingsReposTarget)}
-        onNavigateSettings={() => onNavigate(settingsReposTarget)}
+        onNavigateSettings={() => void navigateGuarded(settingsReposTarget)}
         onRetrySync={onRetrySync}
         onClose={closeSync}
       />
@@ -1140,13 +1815,14 @@ export function AppShell({
       <CommandPalette
         open={paletteOpen}
         mode={paletteMode}
-        contextTask={openTask}
+        initialQuery={paletteInitialQuery}
+        contextTask={paletteContextTask}
         tasks={store.tasks}
         hasRepos={hasRepos}
         explicitRepo={explicitRepo}
         appearance={appearance}
         onUpdateAppearance={onUpdateAppearance}
-        onNavigate={onNavigate}
+        onNavigate={(target) => void navigateGuarded(target)}
         onOpenTask={handleOpenTask}
         onOpenTaskPicker={(task, field) => handleOpenTaskPicker(task, field, null)}
         onReleaseClaim={handleReleaseClaim}
@@ -1163,7 +1839,7 @@ export function AppShell({
         epics={store.epics}
         labels={store.labels}
         scope={store.scope}
-        defaultEpicId={route.kind === "epic" ? route.id : null}
+        defaultEpicId={mainViewRoute.kind === "epic" ? mainViewRoute.id : null}
         onCreateTask={onCreateTask}
         onCreateLabel={(repo, name, color) => onUpsertLabel({ repo, name, color })}
         onClose={() => setCaptureOpen(false)}
@@ -1217,7 +1893,7 @@ export function AppShell({
           const targets = blockedPrompt?.tasks ?? [];
           setBlockedPrompt(null);
           if (targets.length === 0) return;
-          void onPatchTasks(
+          void patchTasksWithPendingText(
             targets.map((t) => t.id),
             () => ({
               status: "blocked",
@@ -1242,7 +1918,10 @@ export function AppShell({
         onConfirm={async () => {
           await confirmPrompt?.onConfirm();
         }}
-        onCancel={() => setConfirmPrompt(null)}
+        onCancel={() => {
+          confirmPrompt?.onCancel?.();
+          setConfirmPrompt(null);
+        }}
       />
 
       <AuthModal

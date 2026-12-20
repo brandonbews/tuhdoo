@@ -1,0 +1,309 @@
+import { describe, expect, it } from "vitest";
+import type { TaskDetail, TaskView } from "../types";
+import {
+  buildBoardColumns,
+  buildTaskTimeline,
+  createEditableField,
+  filterActiveTasks,
+  getBoardVisualOrderIds,
+  getListVisualOrderIds,
+  groupTasks,
+  isEditableFieldDirty,
+  nextBoardColumnStatus,
+  reconcileEditableField,
+  resolveFieldKeepMine,
+  resolveFieldUseTheirs,
+  selectVisualRange,
+  sortTasks,
+  stepVisualFocus,
+} from "./tasks";
+
+function makeTask(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    repo_id: "seed-repo",
+    id: "01TASK00000000000000000001",
+    seq: 1,
+    display_id: "SEE-1",
+    title: "Test task",
+    description: "",
+    status: "ready",
+    priority: 2,
+    epic_id: null,
+    epic_title: null,
+    epic_color: null,
+    blocked_reason: null,
+    blocked_by: [],
+    labels: [],
+    active_agent: null,
+    created_at: 1_000,
+    updated_at: 2_000,
+    closed_at: null,
+    note_count: 0,
+    latest_note: null,
+    ...overrides,
+  };
+}
+
+describe("filterActiveTasks", () => {
+  const sample: TaskView[] = [
+    makeTask({ id: "t-ready", status: "ready", priority: 1, labels: ["web", "api"], epic_id: "ep1" }),
+    makeTask({
+      id: "t-prog",
+      status: "in_progress",
+      priority: 0,
+      labels: ["web"],
+      epic_id: "ep1",
+      active_agent: { name: "claude", machine: "mbp", started_at: 1_500 },
+    }),
+    makeTask({ id: "t-blocked", status: "blocked", priority: null, labels: ["api"], epic_id: null }),
+    makeTask({ id: "t-hold", status: "on_hold", priority: 2, labels: ["web"] }),
+    makeTask({ id: "t-inbox", status: "inbox", priority: 1 }),
+    makeTask({ id: "t-done", status: "done", priority: 0 }),
+  ];
+
+  it("includes only ready, in_progress, blocked by default, and adds on_hold on board when enabled", () => {
+    expect(
+      filterActiveTasks(sample, { layout: "board", showHoldCol: false }).map((t) => t.id),
+    ).toEqual(["t-ready", "t-prog", "t-blocked"]);
+
+    expect(
+      filterActiveTasks(sample, { layout: "board", showHoldCol: true }).map((t) => t.id),
+    ).toEqual(["t-ready", "t-prog", "t-blocked", "t-hold"]);
+
+    expect(
+      filterActiveTasks(sample, { layout: "list", showHoldCol: true }).map((t) => t.id),
+    ).toEqual(["t-ready", "t-prog", "t-blocked"]);
+  });
+
+  it("applies AND across multiple labels, OR within priority/epic, agent, blocked, and searchMatchedIds", () => {
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        label: ["web", "api"],
+      }).map((t) => t.id),
+    ).toEqual(["t-ready"]);
+
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        priority: ["urgent", "none"],
+      }).map((t) => t.id),
+    ).toEqual(["t-prog", "t-blocked"]);
+
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        epic: ["none"],
+      }).map((t) => t.id),
+    ).toEqual(["t-blocked"]);
+
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        agent: true,
+      }).map((t) => t.id),
+    ).toEqual(["t-prog"]);
+
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        blocked: true,
+      }).map((t) => t.id),
+    ).toEqual(["t-blocked"]);
+
+    expect(
+      filterActiveTasks(sample, {
+        layout: "list",
+        showHoldCol: false,
+        searchMatchedIds: new Set(["t-ready", "t-done"]),
+      }).map((t) => t.id),
+    ).toEqual(["t-ready"]);
+  });
+});
+
+describe("sortTasks and groupTasks", () => {
+  const tasks: TaskView[] = [
+    makeTask({ id: "a", priority: null, updated_at: 9_000, created_at: 100, status: "ready" }),
+    makeTask({ id: "b", priority: 1, updated_at: 3_000, created_at: 500, status: "in_progress", epic_id: "e1", epic_title: "Alpha" }),
+    makeTask({ id: "c", priority: 1, updated_at: 7_000, created_at: 200, status: "blocked", epic_id: "e2", epic_title: "Beta" }),
+    makeTask({ id: "d", priority: 0, updated_at: 1_000, created_at: 400, status: "ready", epic_id: "e1", epic_title: "Alpha" }),
+  ];
+
+  it("sorts by priority (null last) then updated_at desc by default", () => {
+    expect(sortTasks(tasks, "priority").map((t) => t.id)).toEqual(["d", "c", "b", "a"]);
+    expect(sortTasks(tasks, "updated").map((t) => t.id)).toEqual(["a", "c", "b", "d"]);
+    expect(sortTasks(tasks, "created").map((t) => t.id)).toEqual(["b", "d", "c", "a"]);
+  });
+
+  it("groups by status, priority, epic (No epic last), and none", () => {
+    const sorted = sortTasks(tasks, "priority");
+    expect(groupTasks(sorted, "status").map((g) => [g.key, g.items.map((t) => t.id)])).toEqual([
+      ["status:in_progress", ["b"]],
+      ["status:blocked", ["c"]],
+      ["status:ready", ["d", "a"]],
+    ]);
+    expect(groupTasks(sorted, "priority").map((g) => g.label)).toEqual([
+      "Urgent",
+      "High",
+      "No priority",
+    ]);
+    expect(groupTasks(sorted, "epic").map((g) => g.label)).toEqual(["Alpha", "Beta", "No epic"]);
+    expect(groupTasks(sorted, "none")).toHaveLength(1);
+  });
+});
+
+describe("visual order navigation and board movement", () => {
+  const tasks: TaskView[] = [
+    makeTask({ id: "r1", status: "ready", priority: 0, updated_at: 500 }),
+    makeTask({ id: "r2", status: "ready", priority: 1, updated_at: 400 }),
+    makeTask({ id: "p1", status: "in_progress", priority: 0, updated_at: 600 }),
+    makeTask({ id: "b1", status: "blocked", priority: 1, updated_at: 300 }),
+  ];
+
+  it("walks board columns top-to-bottom, left-to-right", () => {
+    const cols = buildBoardColumns(sortTasks(tasks, "priority"), false);
+    const ids = getBoardVisualOrderIds(cols);
+    expect(ids).toEqual(["r1", "r2", "p1", "b1"]);
+    expect(stepVisualFocus(ids, null, 1)).toBe("r1");
+    expect(stepVisualFocus(ids, "r1", 1)).toBe("r2");
+    expect(stepVisualFocus(ids, "r2", 1)).toBe("p1");
+    expect(stepVisualFocus(ids, "b1", 1)).toBe("b1");
+    expect(stepVisualFocus(ids, "p1", -1)).toBe("r2");
+  });
+
+  it("skips collapsed list groups and supports Shift+click ranges", () => {
+    const groups = groupTasks(sortTasks(tasks, "priority"), "status");
+    const ids = getListVisualOrderIds(groups, new Set(["status:blocked"]));
+    expect(ids).toEqual(["p1", "r1", "r2"]);
+    expect(selectVisualRange(ids, "r2", "p1")).toEqual(["p1", "r1", "r2"]);
+  });
+
+  it("computes adjacent board column statuses respecting Hold visibility", () => {
+    expect(nextBoardColumnStatus("ready", -1, false)).toBeNull();
+    expect(nextBoardColumnStatus("ready", 1, false)).toBe("in_progress");
+    expect(nextBoardColumnStatus("blocked", 1, false)).toBeNull();
+    expect(nextBoardColumnStatus("blocked", 1, true)).toBe("on_hold");
+    expect(nextBoardColumnStatus("on_hold", -1, true)).toBe("blocked");
+  });
+});
+
+describe("buildTaskTimeline", () => {
+  it("emits only created, claimed, closed events plus notes in chronological order", () => {
+    const task: TaskDetail = {
+      ...makeTask({
+        id: "t1",
+        display_id: "SEE-4",
+        status: "done",
+        created_at: 100,
+        active_agent: { name: "codex", machine: "mbp", started_at: 200 },
+        closed_at: 400,
+      }),
+      notes: [
+        {
+          id: "n2",
+          entity_id: "t1",
+          actor: "you",
+          is_agent: false,
+          body: "LGTM",
+          created_at: 350,
+        },
+        {
+          id: "n1",
+          entity_id: "t1",
+          actor: "codex",
+          is_agent: true,
+          body: "Implemented",
+          created_at: 250,
+        },
+      ],
+    };
+
+    const timeline = buildTaskTimeline(task);
+    expect(timeline.map((item) => (item.kind === "event" ? item.text : item.note.id))).toEqual([
+      "Created SEE-4",
+      "Claimed by codex on mbp",
+      "n1",
+      "n2",
+      "Closed SEE-4",
+    ]);
+
+    const cancelled: TaskDetail = {
+      ...makeTask({
+        id: "t2",
+        display_id: "SEE-5",
+        status: "cancelled",
+        created_at: 100,
+        closed_at: 200,
+      }),
+      notes: [],
+    };
+    expect(buildTaskTimeline(cancelled).map((i) => (i.kind === "event" ? i.text : ""))).toEqual([
+      "Created SEE-5",
+      "Cancelled SEE-5",
+    ]);
+  });
+});
+
+describe("concurrent-edit field reconciliation", () => {
+  it("updates untouched fields silently on server refresh", () => {
+    const initial = createEditableField("Original");
+    const updated = reconcileEditableField(initial, "Changed remotely");
+    expect(updated.draft).toBe("Changed remotely");
+    expect(updated.baseline).toBe("Changed remotely");
+    expect(updated.conflictServerValue).toBeNull();
+  });
+
+  it("never overwrites a field being edited and supports Use theirs / Keep mine", () => {
+    let field = createEditableField("Original");
+    field = { ...field, editing: true, draft: "My local draft" };
+    expect(isEditableFieldDirty(field)).toBe(true);
+
+    const conflicted = reconcileEditableField(field, "Remote edit");
+    expect(conflicted.draft).toBe("My local draft");
+    expect(conflicted.conflictServerValue).toBe("Remote edit");
+
+    const theirs = resolveFieldUseTheirs(conflicted);
+    expect(theirs.draft).toBe("Remote edit");
+    expect(theirs.baseline).toBe("Remote edit");
+    expect(theirs.conflictServerValue).toBeNull();
+    expect(isEditableFieldDirty(theirs)).toBe(false);
+
+    const mine = resolveFieldKeepMine(conflicted);
+    expect(mine.draft).toBe("My local draft");
+    expect(mine.baseline).toBe("Remote edit");
+    expect(mine.conflictServerValue).toBeNull();
+    expect(isEditableFieldDirty(mine)).toBe(true);
+  });
+
+  it("preserves unsaved draft and avoids false conflict when failed save leaves server value unchanged", () => {
+    const edited = {
+      ...createEditableField("Original"),
+      editing: false,
+      draft: "Unsaved draft after blur",
+    };
+    expect(isEditableFieldDirty(edited)).toBe(true);
+
+    const afterRollback = reconcileEditableField(edited, "Original");
+    expect(afterRollback.draft).toBe("Unsaved draft after blur");
+    expect(afterRollback.baseline).toBe("Original");
+    expect(afterRollback.conflictServerValue).toBeNull();
+    expect(isEditableFieldDirty(afterRollback)).toBe(true);
+  });
+
+  it("clears conflict when server value converges to user draft", () => {
+    const conflicted = {
+      draft: "Same text",
+      baseline: "Old",
+      editing: true,
+      conflictServerValue: "Other remote",
+    };
+    const converged = reconcileEditableField(conflicted, "Same text");
+    expect(converged.conflictServerValue).toBeNull();
+    expect(converged.baseline).toBe("Same text");
+  });
+});
