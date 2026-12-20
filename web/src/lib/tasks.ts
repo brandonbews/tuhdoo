@@ -3,6 +3,8 @@ import type { PriorityParam } from "./router";
 import type { ActiveGroup, ActiveLayout, ActiveOrder } from "./uiPrefs";
 
 export const BOARD_BASE_COLUMNS: readonly TaskStatus[] = ["ready", "in_progress", "blocked"];
+export const UP_NEXT_SHOWN = 5;
+export const INBOX_PREVIEW_SHOWN = 3;
 
 export const BOARD_STATUS_LABELS: Record<TaskStatus, string> = {
   inbox: "Inbox",
@@ -451,4 +453,125 @@ export function resolveFieldKeepMine(state: EditableFieldState): EditableFieldSt
     baseline: state.conflictServerValue,
     conflictServerValue: null,
   };
+}
+
+export function isSameLocalCalendarDay(ts: number | null, now: number = Date.now()): boolean {
+  if (ts === null || !Number.isFinite(ts)) return false;
+  const a = new Date(ts);
+  const b = new Date(now);
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+/**
+ * Blocked tasks ordered by priority (0..3, null last), then oldest `updated_at` first.
+ */
+export function sortNeedsYouTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter((t) => t.status === "blocked")
+    .sort((a, b) => {
+      if (priorityRank(a.priority) !== priorityRank(b.priority)) {
+        return priorityRank(a.priority) - priorityRank(b.priority);
+      }
+      if (a.updated_at !== b.updated_at) {
+        return a.updated_at - b.updated_at;
+      }
+      return a.id.localeCompare(b.id);
+    });
+}
+
+/**
+ * Tasks with an active agent claim that are not blocked, longest-running first.
+ */
+export function getAgentsLiveTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter((t) => t.active_agent !== null && t.status !== "blocked")
+    .sort((a, b) => {
+      const aStart = a.active_agent!.started_at;
+      const bStart = b.active_agent!.started_at;
+      if (aStart !== bStart) return aStart - bStart;
+      return a.id.localeCompare(b.id);
+    });
+}
+
+/**
+ * Inbox tasks ordered newest capture first.
+ */
+export function getInboxTasks(tasks: readonly TaskView[]): TaskView[] {
+  return tasks
+    .filter((t) => t.status === "inbox")
+    .sort((a, b) => {
+      if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+      return b.id.localeCompare(a.id);
+    });
+}
+
+/**
+ * Closed (`done` or `cancelled`) tasks whose `closed_at` falls on today's local calendar day.
+ */
+export function getDoneTodayTasks(tasks: readonly TaskView[], now: number = Date.now()): TaskView[] {
+  return tasks
+    .filter(
+      (t) =>
+        (t.status === "done" || t.status === "cancelled") &&
+        isSameLocalCalendarDay(t.closed_at, now),
+    )
+    .sort((a, b) => {
+      const diff = (b.closed_at ?? 0) - (a.closed_at ?? 0);
+      if (diff !== 0) return diff;
+      return b.id.localeCompare(a.id);
+    });
+}
+
+export interface NowViewModel {
+  needs: TaskView[];
+  live: TaskView[];
+  ready: TaskView[];
+  upNext: TaskView[];
+  inbox: TaskView[];
+  inboxPreview: TaskView[];
+  doneToday: TaskView[];
+}
+
+export function deriveNowViewModel(tasks: readonly TaskView[], now: number = Date.now()): NowViewModel {
+  const needs = sortNeedsYouTasks(tasks);
+  const live = getAgentsLiveTasks(tasks);
+  const ready = sortTasks(
+    tasks.filter((t) => t.status === "ready"),
+    "priority",
+  );
+  const inbox = getInboxTasks(tasks);
+  const doneToday = getDoneTodayTasks(tasks, now);
+  return {
+    needs,
+    live,
+    ready,
+    upNext: ready.slice(0, UP_NEXT_SHOWN),
+    inbox,
+    inboxPreview: inbox.slice(0, INBOX_PREVIEW_SHOWN),
+    doneToday,
+  };
+}
+
+export function getNowVisualOrderIds(model: NowViewModel): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const list of [
+    model.needs,
+    model.live,
+    model.upNext,
+    model.inboxPreview,
+    model.doneToday,
+  ]) {
+    for (const task of list) {
+      if (!seen.has(task.id)) {
+        seen.add(task.id);
+        ids.push(task.id);
+      }
+    }
+  }
+  return ids;
 }

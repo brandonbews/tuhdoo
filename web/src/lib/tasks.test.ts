@@ -1,19 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { TaskDetail, TaskView } from "../types";
 import {
+  INBOX_PREVIEW_SHOWN,
+  UP_NEXT_SHOWN,
   buildBoardColumns,
   buildTaskTimeline,
   createEditableField,
+  deriveNowViewModel,
   filterActiveTasks,
+  getAgentsLiveTasks,
   getBoardVisualOrderIds,
+  getDoneTodayTasks,
+  getInboxTasks,
   getListVisualOrderIds,
+  getNowVisualOrderIds,
   groupTasks,
   isEditableFieldDirty,
+  isSameLocalCalendarDay,
   nextBoardColumnStatus,
   reconcileEditableField,
   resolveFieldKeepMine,
   resolveFieldUseTheirs,
   selectVisualRange,
+  sortNeedsYouTasks,
   sortTasks,
   stepVisualFocus,
 } from "./tasks";
@@ -305,5 +314,123 @@ describe("concurrent-edit field reconciliation", () => {
     const converged = reconcileEditableField(conflicted, "Same text");
     expect(converged.conflictServerValue).toBeNull();
     expect(converged.baseline).toBe("Same text");
+  });
+});
+
+describe("Now and Inbox derivations", () => {
+  it("sorts Needs you strictly by priority (null last), then oldest updated_at first", () => {
+    const tasks: TaskView[] = [
+      makeTask({ id: "b-none-old", status: "blocked", priority: null, updated_at: 100 }),
+      makeTask({ id: "b-p1-new", status: "blocked", priority: 1, updated_at: 500 }),
+      makeTask({ id: "b-p1-old", status: "blocked", priority: 1, updated_at: 200 }),
+      makeTask({ id: "b-p0-new", status: "blocked", priority: 0, updated_at: 900 }),
+      makeTask({ id: "b-p0-old", status: "blocked", priority: 0, updated_at: 300 }),
+      makeTask({ id: "ready-urgent", status: "ready", priority: 0, updated_at: 50 }),
+    ];
+
+    expect(sortNeedsYouTasks(tasks).map((t) => t.id)).toEqual([
+      "b-p0-old",
+      "b-p0-new",
+      "b-p1-old",
+      "b-p1-new",
+      "b-none-old",
+    ]);
+  });
+
+  it("filters Agents live to claimed non-blocked tasks, ordered longest-running first", () => {
+    const tasks: TaskView[] = [
+      makeTask({
+        id: "live-newer",
+        status: "in_progress",
+        active_agent: { name: "claude", machine: "mbp", started_at: 5_000 },
+      }),
+      makeTask({
+        id: "live-older",
+        status: "in_progress",
+        active_agent: { name: "codex", machine: "vps", started_at: 2_000 },
+      }),
+      makeTask({
+        id: "blocked-claimed",
+        status: "blocked",
+        active_agent: { name: "codex", machine: "vps", started_at: 1_000 },
+      }),
+      makeTask({ id: "unclaimed", status: "in_progress", active_agent: null }),
+    ];
+
+    expect(getAgentsLiveTasks(tasks).map((t) => t.id)).toEqual(["live-older", "live-newer"]);
+  });
+
+  it("checks Done today against the local calendar day for done and cancelled tasks", () => {
+    const todayNoon = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    const todayStart = new Date(2026, 5, 15, 0, 0, 1).getTime();
+    const todayLate = new Date(2026, 5, 15, 23, 59, 59).getTime();
+    const yesterdayEnd = new Date(2026, 5, 14, 23, 59, 59).getTime();
+    const tomorrowStart = new Date(2026, 5, 16, 0, 0, 0).getTime();
+
+    expect(isSameLocalCalendarDay(todayStart, todayNoon)).toBe(true);
+    expect(isSameLocalCalendarDay(todayLate, todayNoon)).toBe(true);
+    expect(isSameLocalCalendarDay(yesterdayEnd, todayNoon)).toBe(false);
+    expect(isSameLocalCalendarDay(tomorrowStart, todayNoon)).toBe(false);
+    expect(isSameLocalCalendarDay(null, todayNoon)).toBe(false);
+
+    const tasks: TaskView[] = [
+      makeTask({ id: "done-today-1", status: "done", closed_at: todayStart }),
+      makeTask({ id: "cancelled-today", status: "cancelled", closed_at: todayLate }),
+      makeTask({ id: "done-yesterday", status: "done", closed_at: yesterdayEnd }),
+      makeTask({ id: "done-no-ts", status: "done", closed_at: null }),
+      makeTask({ id: "ready-with-ts", status: "ready", closed_at: todayNoon }),
+    ];
+
+    expect(getDoneTodayTasks(tasks, todayNoon).map((t) => t.id)).toEqual([
+      "cancelled-today",
+      "done-today-1",
+    ]);
+  });
+
+  it("orders inbox tasks newest first and keeps Now counts consistent with unsliced lists", () => {
+    const todayNoon = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    const tasks: TaskView[] = [
+      makeTask({ id: "blk-1", status: "blocked", priority: 1, updated_at: 500 }),
+      makeTask({
+        id: "ag-1",
+        status: "in_progress",
+        active_agent: { name: "codex", machine: "box", started_at: 1_000 },
+      }),
+      ...Array.from({ length: 7 }, (_, i) =>
+        makeTask({ id: `r-${i}`, status: "ready", priority: 2, updated_at: 100 + i }),
+      ),
+      ...Array.from({ length: 5 }, (_, i) =>
+        makeTask({ id: `in-${i}`, status: "inbox", created_at: 100 + i }),
+      ),
+      makeTask({ id: "done-1", status: "done", closed_at: todayNoon }),
+    ];
+
+    expect(getInboxTasks(tasks).map((t) => t.id)).toEqual(["in-4", "in-3", "in-2", "in-1", "in-0"]);
+
+    const model = deriveNowViewModel(tasks, todayNoon);
+    expect(model.needs.length).toBe(1);
+    expect(model.live.length).toBe(1);
+    expect(model.ready.length).toBe(7);
+    expect(model.upNext.length).toBe(UP_NEXT_SHOWN);
+    expect(model.inbox.length).toBe(5);
+    expect(model.inboxPreview.length).toBe(INBOX_PREVIEW_SHOWN);
+    expect(model.doneToday.length).toBe(1);
+
+    const visualIds = getNowVisualOrderIds(model);
+    expect(visualIds[0]).toBe("blk-1");
+    expect(visualIds[1]).toBe("ag-1");
+    expect(visualIds).toHaveLength(1 + 1 + UP_NEXT_SHOWN + INBOX_PREVIEW_SHOWN + 1);
+
+    // Deduplicates a task appearing in both Agents live and Up next (claimed + ready)
+    const claimedReady = makeTask({
+      id: "claimed-ready",
+      status: "ready",
+      priority: 0,
+      active_agent: { name: "codex", machine: "box", started_at: 2_000 },
+    });
+    const dedupModel = deriveNowViewModel([claimedReady], todayNoon);
+    expect(dedupModel.live.map((t) => t.id)).toEqual(["claimed-ready"]);
+    expect(dedupModel.upNext.map((t) => t.id)).toEqual(["claimed-ready"]);
+    expect(getNowVisualOrderIds(dedupModel)).toEqual(["claimed-ready"]);
   });
 });

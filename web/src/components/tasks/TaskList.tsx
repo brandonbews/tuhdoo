@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { NavigableRoute } from "../../lib/router";
 import type { TaskGroup } from "../../lib/tasks";
 import type { VisibleRowProp } from "../../lib/uiPrefs";
@@ -25,6 +26,7 @@ export interface TaskListProps {
     anchor: HTMLElement,
   ) => void;
   onNavigate: (route: NavigableRoute) => void;
+  renderRowActions?: (task: TaskView) => ReactNode;
 }
 
 export function TaskList({
@@ -43,6 +45,7 @@ export function TaskList({
   onToggleSelect,
   onOpenPicker,
   onNavigate,
+  renderRowActions,
 }: TaskListProps) {
   const hasBulk = selectedIds.size > 0;
 
@@ -95,6 +98,7 @@ export function TaskList({
                     onToggleSelect={onToggleSelect}
                     onOpenPicker={onOpenPicker}
                     onNavigate={onNavigate}
+                    extraActions={renderRowActions?.(task)}
                   />
                 );
               })}
