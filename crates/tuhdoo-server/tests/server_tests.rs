@@ -2322,3 +2322,165 @@ async fn mcp_local_write_tools_reject_unregistered_remote_urls() {
         serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(listed_payload["tasks"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn rest_patch_repo_color_and_task_latest_note() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("color-api-repo");
+    init_git_repo(&repo_dir);
+
+    let ledger_remote = tmp.path().join("ledger.git");
+    std::fs::create_dir_all(&ledger_remote).unwrap();
+    run_git(&ledger_remote, &["init", "--bare", "--quiet"]);
+    let ledger_url = format!("file://{}", ledger_remote.display());
+
+    let store = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state"))).unwrap();
+    let app = build_router(store);
+
+    // Attach repo via REST
+    let (status, repo) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/repos",
+        Some(json!({ "path": repo_dir.to_str().unwrap() })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let repo_id = repo["id"].as_str().unwrap().to_string();
+    assert!(repo["color"].is_null());
+
+    // Set repo color
+    let (status, patched) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/repos/{repo_id}"),
+        Some(json!({ "color": "#a855f7" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["color"], "#a855f7");
+
+    // Invalid hex color -> 400 Bad Request, leaves stored color unchanged
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/repos/{repo_id}"),
+        Some(json!({ "color": "nope" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Invalid color paired with valid ledger_remote -> 400 and does NOT mutate ledger_remote
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/repos/{repo_id}"),
+        Some(json!({ "color": "nope", "ledger_remote": ledger_url })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, repos) = send_json(&app, Method::GET, "/api/v1/repos", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(repos[0]["color"], "#a855f7");
+    assert!(repos[0]["ledger_remote"].is_null());
+
+    // Clear color via explicit null
+    let (status, cleared) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/repos/{repo_id}"),
+        Some(json!({ "color": null })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cleared["color"].is_null());
+
+    // Patch both color and ledger_remote in a single request
+    let (status, both) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/repos/{repo_id}"),
+        Some(json!({ "color": "#10b981", "ledger_remote": ledger_url })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(both["color"], "#10b981");
+    assert_eq!(both["ledger_remote"], ledger_url);
+
+    // Create task and verify latest_note starts null, then tracks newest note
+    let (status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        Some(json!({ "repo": repo_id, "title": "Latest note check", "status": "ready" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let task_id = created["id"].as_str().unwrap().to_string();
+    assert!(created["latest_note"].is_null());
+
+    let (status, list_empty) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list_empty[0]["latest_note"].is_null());
+
+    let (status, note1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/tasks/{task_id}/notes"),
+        Some(json!({ "repo": repo_id, "actor": "you", "body": "First update" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let (status, note2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/tasks/{task_id}/notes"),
+        Some(json!({ "repo": repo_id, "actor": "claude", "is_agent": true, "body": "Second update" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, list_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list_after[0]["note_count"], 2);
+    assert_eq!(list_after[0]["latest_note"], note2);
+    assert_ne!(list_after[0]["latest_note"], note1);
+
+    let (status, detail) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tasks/{task_id}?repo={repo_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["latest_note"], note2);
+    assert_eq!(detail["notes"].as_array().unwrap().last().unwrap(), &note2);
+}

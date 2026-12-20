@@ -109,10 +109,27 @@ fn find_task_supports_ulid_and_case_insensitive_display_id() {
 }
 
 #[test]
-fn backward_compatible_deserialization_without_labels() {
+fn backward_compatible_deserialization_without_labels_or_meta_color() {
     let legacy_meta = r#"{"schema_version":1,"prefix":"TUH","next_seq":4}"#;
     let meta: Meta = serde_json::from_str(legacy_meta).unwrap();
     assert!(meta.labels.is_empty());
+    assert_eq!(meta.color.value, None);
+    assert_eq!(meta.color.ts, Hlc::zero());
+
+    let legacy_meta_with_labels = r##"{
+        "schema_version": 1,
+        "prefix": "TUH",
+        "next_seq": 4,
+        "labels": {
+            "ops": {
+                "color": { "value": "#10b981", "ts": { "wall_ms": 1000, "logical": 0, "node": "a" } }
+            }
+        }
+    }"##;
+    let meta_with_labels: Meta = serde_json::from_str(legacy_meta_with_labels).unwrap();
+    assert_eq!(meta_with_labels.color.value, None);
+    assert_eq!(meta_with_labels.color.ts, Hlc::zero());
+    assert_eq!(meta_with_labels.labels["ops"].color.value, "#10b981");
 
     let legacy_task = r#"{
         "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -277,9 +294,65 @@ fn offline_display_id_collision_resolves_deterministically() {
 }
 
 #[test]
+fn merge_meta_color_converges_regardless_of_merge_order() {
+    let base = RepoState::new("TUH");
+
+    // Distinct timestamps: newer HLC wins identically in both directions
+    let mut left = base.clone();
+    left.meta
+        .color
+        .set(Some("#a855f7".into()), Hlc::new(2_000, 0, "laptop"));
+
+    let mut right = base.clone();
+    right
+        .meta
+        .color
+        .set(Some("#10b981".into()), Hlc::new(2_100, 0, "desktop"));
+
+    let ab = merge_states(Some(&base), &left, &right);
+    let ba = merge_states(Some(&base), &right, &left);
+    assert_eq!(ab, ba);
+    assert_eq!(ab.meta.color.value.as_deref(), Some("#10b981"));
+
+    // Tie on wall_ms and logical: node ID breaks the tie identically in both directions
+    let mut tie_a = base.clone();
+    tie_a
+        .meta
+        .color
+        .set(Some("#3b82f6".into()), Hlc::new(3_000, 0, "alpha"));
+
+    let mut tie_b = base.clone();
+    tie_b
+        .meta
+        .color
+        .set(Some("#ef4444".into()), Hlc::new(3_000, 0, "zeta"));
+
+    let tie_ab = merge_states(Some(&base), &tie_a, &tie_b);
+    let tie_ba = merge_states(Some(&base), &tie_b, &tie_a);
+    assert_eq!(tie_ab, tie_ba);
+    assert_eq!(tie_ab.meta.color.value.as_deref(), Some("#ef4444"));
+
+    // Newer clear wins over older set
+    let mut cleared = ab.clone();
+    cleared.meta.color.set(None, Hlc::new(4_000, 0, "laptop"));
+    let clear_lr = merge_states(Some(&ab), &cleared, &right);
+    let clear_rl = merge_states(Some(&ab), &right, &cleared);
+    assert_eq!(clear_lr, clear_rl);
+    assert_eq!(clear_lr.meta.color.value, None);
+}
+
+#[test]
 fn repo_state_max_hlc_covers_every_lww_field() {
     let empty = RepoState::new("TUH");
     assert_eq!(empty.max_hlc(), None);
+
+    let mut color_only = RepoState::new("TUH");
+    let color_ts = Hlc::new(2_500, 1, "mac");
+    color_only
+        .meta
+        .color
+        .set(Some("#a855f7".into()), color_ts.clone());
+    assert_eq!(color_only.max_hlc(), Some(&color_ts));
 
     let base_ts = Hlc::new(1_000, 0, "base");
     let mut base_state = RepoState::new("TUH");
@@ -310,6 +383,11 @@ fn repo_state_max_hlc_covers_every_lww_field() {
         mutator(&mut s, high.clone());
         assert_eq!(s.max_hlc(), Some(&high));
     };
+
+    // Meta.color (1 LWW field)
+    check(|s, ts| {
+        s.meta.color.ts = ts;
+    });
 
     // Meta.labels (2 LWW fields)
     check(|s, ts| {
@@ -592,33 +670,43 @@ fn arb_repo_state(max_seq: u64) -> BoxedStrategy<RepoState> {
         0..4,
     );
 
+    let meta_color = arb_lww(prop_oneof![
+        Just(None),
+        Just(Some("#a855f7".to_string())),
+        Just(Some("#10b981".to_string())),
+    ]);
+
     (
         1u64..=10u64,
+        meta_color,
         epic_entries,
         task_entries,
         note_entries,
         label_entries,
     )
-        .prop_map(|(next_seq, epic_vec, task_vec, note_vec, label_vec)| {
-            let mut state = RepoState::new("TUH");
-            state.meta.next_seq = next_seq;
-            for (name, color, deleted_at) in label_vec {
+        .prop_map(
+            |(next_seq, color, epic_vec, task_vec, note_vec, label_vec)| {
+                let mut state = RepoState::new("TUH");
+                state.meta.next_seq = next_seq;
+                state.meta.color = color;
+                for (name, color, deleted_at) in label_vec {
+                    state
+                        .meta
+                        .labels
+                        .insert(name, LabelDef { color, deleted_at });
+                }
+                for e in epic_vec {
+                    state.epics.insert(e.id, e);
+                }
+                for t in task_vec {
+                    state.tasks.insert(t.id, t);
+                }
+                for n in note_vec {
+                    state.add_note(n);
+                }
                 state
-                    .meta
-                    .labels
-                    .insert(name, LabelDef { color, deleted_at });
-            }
-            for e in epic_vec {
-                state.epics.insert(e.id, e);
-            }
-            for t in task_vec {
-                state.tasks.insert(t.id, t);
-            }
-            for n in note_vec {
-                state.add_note(n);
-            }
-            state
-        })
+            },
+        )
         .boxed()
 }
 

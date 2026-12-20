@@ -2002,3 +2002,186 @@ fn find_repo_id_and_resolve_local_repo_id_respect_boundaries() {
         remote_view.id
     );
 }
+
+#[tokio::test]
+async fn repo_color_crud_validation_persistence_and_sync() {
+    let tmp = TempDir::new().unwrap();
+    let origin = tmp.path().join("origin-color.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    run_git(&origin, &["init", "--bare", "--quiet"]);
+
+    let clone_a = tmp.path().join("color-a");
+    let clone_b = tmp.path().join("color-b");
+    init_git_repo(&clone_a);
+    run_git(
+        &clone_a,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    run_git(&clone_a, &["push", "-u", "origin", "main", "--quiet"]);
+    assert!(
+        git_cmd()
+            .args([
+                "clone",
+                "--quiet",
+                origin.to_str().unwrap(),
+                clone_b.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    run_git(&clone_b, &["config", "user.name", "Test"]);
+    run_git(&clone_b, &["config", "user.email", "test@example.com"]);
+
+    let paths_a = StorePaths::in_dir(&tmp.path().join("state-a"));
+    let store_a = Store::open_offline(paths_a.clone()).unwrap();
+    let id_a = store_a.resolve_repo_id(clone_a.to_str().unwrap()).unwrap();
+
+    // Default color is None
+    assert_eq!(store_a.get_repo_view(&id_a).unwrap().color, None);
+    assert_eq!(store_a.list_repos().unwrap()[0].color, None);
+
+    // Invalid hex values are rejected with InvalidInput
+    for bad in ["nope", "red", "#12", "#12345", "#1234567", "#gggggg"] {
+        assert!(
+            matches!(
+                store_a.set_repo_color(&id_a, Some(bad)),
+                Err(StoreError::InvalidInput(_))
+            ),
+            "expected InvalidInput for {bad:?}"
+        );
+    }
+
+    // Valid hex color (with surrounding whitespace) persists and emits RepoUpdated
+    let mut rx = store_a.subscribe();
+    let updated = store_a.set_repo_color(&id_a, Some("  #a855f7  ")).unwrap();
+    assert_eq!(updated.color.as_deref(), Some("#a855f7"));
+    assert_eq!(
+        store_a.list_repos().unwrap()[0].color.as_deref(),
+        Some("#a855f7")
+    );
+    let ev = rx.try_recv().unwrap();
+    assert!(matches!(ev, StoreEvent::RepoUpdated { ref repo_id } if repo_id == &id_a));
+
+    // Short #RGB hex is also accepted
+    let short = store_a.set_repo_color(&id_a, Some("#0f8")).unwrap();
+    assert_eq!(short.color.as_deref(), Some("#0f8"));
+
+    // Set final color, delete cache, and reopen -> rebuilt cleanly from refs/tuhdoo/data
+    store_a.set_repo_color(&id_a, Some("#10b981")).unwrap();
+    store_a.sync_repo(&id_a).await.unwrap();
+    drop(store_a);
+    std::fs::remove_file(&paths_a.cache_db_path).unwrap();
+    let _ = std::fs::remove_file(paths_a.cache_db_path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(paths_a.cache_db_path.with_extension("db-shm"));
+
+    let reopened_a = Store::open_offline(paths_a).unwrap();
+    assert_eq!(
+        reopened_a.get_repo_view(&id_a).unwrap().color.as_deref(),
+        Some("#10b981")
+    );
+    assert_eq!(
+        reopened_a.list_repos().unwrap()[0].color.as_deref(),
+        Some("#10b981")
+    );
+
+    // Replica B fetches color on attach, clears it with empty string, and syncs back
+    let store_b = Store::open_offline(StorePaths::in_dir(&tmp.path().join("state-b"))).unwrap();
+    let id_b = store_b.resolve_repo_id(clone_b.to_str().unwrap()).unwrap();
+    assert_eq!(
+        store_b.get_repo_view(&id_b).unwrap().color.as_deref(),
+        Some("#10b981")
+    );
+
+    let cleared = store_b.set_repo_color(&id_b, Some("   ")).unwrap();
+    assert_eq!(cleared.color, None);
+    store_b.sync_repo(&id_b).await.unwrap();
+
+    reopened_a.sync_repo(&id_a).await.unwrap();
+    assert_eq!(reopened_a.get_repo_view(&id_a).unwrap().color, None);
+}
+
+#[test]
+fn task_latest_note_tracks_newest_note_in_list_and_detail() {
+    let tmp = TempDir::new().unwrap();
+    let cache_path = tmp.path().join("cache.db");
+    let mut cache = CacheDb::open(&cache_path).unwrap();
+
+    let mut state = RepoState::new("TST");
+    let ts = Hlc::new(1_000, 0, "node-a");
+    let task_id = EntityId::from_parts(1_000, 1);
+    let task = Task::new(
+        task_id,
+        1,
+        "TST-1",
+        "Check latest note",
+        TaskStatus::Ready,
+        ts,
+    );
+    state.tasks.insert(task_id, task);
+
+    // 1. No notes -> latest_note is None in both query_tasks and get_task
+    cache.rebuild_repo("repo-1", Some("oid-1"), &state).unwrap();
+    let listed = cache.query_tasks(&TaskFilter::default()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note_count, 0);
+    assert_eq!(listed[0].latest_note, None);
+    let detail = cache.get_task(Some("repo-1"), "TST-1").unwrap().unwrap();
+    assert_eq!(detail.task.latest_note, None);
+    assert!(detail.notes.is_empty());
+
+    // 2. Two notes with distinct timestamps -> latest_note is the newer note (reverse of detail order)
+    let first = tuhdoo_core::Note::new(
+        EntityId::from_parts(2_000, 10),
+        task_id,
+        "you",
+        false,
+        "First note",
+        2_000,
+    );
+    let second = tuhdoo_core::Note::new(
+        EntityId::from_parts(3_000, 5),
+        task_id,
+        "claude",
+        true,
+        "Second note newest needle",
+        3_000,
+    );
+    state.add_note(first.clone());
+    state.add_note(second.clone());
+    cache.rebuild_repo("repo-1", Some("oid-2"), &state).unwrap();
+
+    let listed = cache.query_tasks(&TaskFilter::default()).unwrap();
+    assert_eq!(listed[0].note_count, 2);
+    assert_eq!(listed[0].latest_note.as_ref(), Some(&second));
+
+    let detail = cache.get_task(Some("repo-1"), "TST-1").unwrap().unwrap();
+    assert_eq!(detail.notes, vec![first.clone(), second.clone()]);
+    assert_eq!(detail.task.latest_note.as_ref(), detail.notes.last());
+
+    // 3. Same-millisecond tie-break: higher ULID wins, matching detail.notes.last()
+    let tie_higher = tuhdoo_core::Note::new(
+        EntityId::from_parts(3_000, 99),
+        task_id,
+        "codex",
+        true,
+        "Tie-breaker winner",
+        3_000,
+    );
+    state.add_note(tie_higher.clone());
+    cache.rebuild_repo("repo-1", Some("oid-3"), &state).unwrap();
+
+    let listed = cache
+        .query_tasks(&TaskFilter {
+            query: Some("needle".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].note_count, 3);
+    assert_eq!(listed[0].latest_note.as_ref(), Some(&tie_higher));
+
+    let detail = cache.get_task(Some("repo-1"), "TST-1").unwrap().unwrap();
+    assert_eq!(detail.notes, vec![first, second, tie_higher.clone()]);
+    assert_eq!(detail.task.latest_note.as_ref(), detail.notes.last());
+}

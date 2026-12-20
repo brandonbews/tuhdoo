@@ -17,6 +17,7 @@ use tuhdoo_core::{ActiveAgent, DATA_REF, EpicStatus, Note, Priority, SCHEMA_VERS
 use tuhdoo_store::{
     CreateTaskInput, EpicDetail, EpicView, LabelView, RepoView, Store, StoreError, StoreEvent,
     TaskDetail, TaskFilter, TaskView, UpdateTaskInput, UpsertEpicInput,
+    normalize_optional_hex_color,
 };
 
 /// Deserialize an explicitly present JSON field (including `null`) as `Some(...)`,
@@ -60,6 +61,8 @@ pub async fn attach_repo(
 pub struct PatchRepoBody {
     #[serde(default, deserialize_with = "deserialize_some")]
     pub ledger_remote: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub color: Option<Option<String>>,
 }
 
 pub async fn patch_repo(
@@ -67,11 +70,20 @@ pub async fn patch_repo(
     Path(id): Path<String>,
     Json(body): Json<PatchRepoBody>,
 ) -> Result<Json<RepoView>, ApiError> {
+    if let Some(ref color) = body.color {
+        normalize_optional_hex_color(color.as_deref())?;
+    }
     let view = run_blocking(move || {
+        let mut view = None;
         if let Some(ledger) = body.ledger_remote {
-            store.set_ledger_mapping(&id, ledger)
-        } else {
-            store.get_repo_view(&id)
+            view = Some(store.set_ledger_mapping(&id, ledger)?);
+        }
+        if let Some(color) = body.color {
+            view = Some(store.set_repo_color(&id, color.as_deref())?);
+        }
+        match view {
+            Some(v) => Ok(v),
+            None => store.get_repo_view(&id),
         }
     })
     .await?;
