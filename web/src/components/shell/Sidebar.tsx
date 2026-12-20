@@ -1,10 +1,12 @@
-import type { MouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { PACKS, type AppearanceState } from "../../lib/appearance";
 import { formatRoute, type AppRoute, type NavigableRoute } from "../../lib/router";
 import type { EpicView, RepoView, TaskView } from "../../types";
+import { useDialogFocus } from "../overlays/Picker";
 import {
   BrandMark,
   ChevronIcon,
+  CloseIcon,
   NavActiveIcon,
   NavDoneIcon,
   NavEpicsIcon,
@@ -29,6 +31,11 @@ interface SidebarProps {
   onRepoSwitcherOpenChange: (open: boolean) => void;
   offline: boolean;
   collapsed: boolean;
+  isTablet: boolean;
+  drawerOpen: boolean;
+  drawerTrigger: HTMLElement | null;
+  subOverlayOpen?: boolean;
+  onCloseDrawer: () => void;
   appearance: AppearanceState;
   onNavigate: (route: NavigableRoute) => void;
   onSelectScope: (scope: string) => void;
@@ -53,6 +60,11 @@ export function Sidebar({
   onRepoSwitcherOpenChange,
   offline,
   collapsed,
+  isTablet,
+  drawerOpen,
+  drawerTrigger,
+  subOverlayOpen = false,
+  onCloseDrawer,
   appearance,
   onNavigate,
   onSelectScope,
@@ -62,6 +74,34 @@ export function Sidebar({
   onRetryConnect,
   onToggleCollapse,
 }: SidebarProps) {
+  const asideRef = useRef<HTMLElement>(null);
+  const isTabletDrawerActive = isTablet && drawerOpen;
+
+  useDialogFocus({
+    open: isTabletDrawerActive,
+    trapActive: isTabletDrawerActive && !subOverlayOpen,
+    containerRef: asideRef,
+    skipAutoFocus: true,
+    restoreFocusTo: drawerTrigger,
+  });
+
+  useEffect(() => {
+    if (!isTabletDrawerActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        // Let popovers opened from inside the drawer (RepoSwitcher, Sync, Appearance) close first.
+        if (document.querySelector(".popover-layer, .sheet-backdrop, .overlay-backdrop")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseDrawer();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [isTabletDrawerActive, onCloseDrawer]);
   const liveCount = tasks.filter((t) => t.active_agent && t.status !== "blocked").length;
   const blockedCount = tasks.filter((t) => t.status === "blocked").length;
   const inboxCount = tasks.filter((t) => t.status === "inbox").length;
@@ -85,6 +125,7 @@ export function Sidebar({
   const handleLink = (target: NavigableRoute) => (e: MouseEvent<HTMLAnchorElement>) => {
     if (isPlainClick(e)) {
       e.preventDefault();
+      if (isTablet) onCloseDrawer();
       onNavigate(target);
     }
   };
@@ -167,8 +208,18 @@ export function Sidebar({
   const epicsTarget = withRepo({ kind: "epics" });
   const settingsTarget = withRepo({ kind: "settings" });
 
+  const isInert = isTablet ? !drawerOpen : collapsed;
+
   return (
-    <aside className="sidebar" aria-label="Workspace navigation" inert={collapsed || undefined}>
+    <aside
+      ref={asideRef}
+      className="sidebar"
+      role={isTabletDrawerActive ? "dialog" : undefined}
+      aria-modal={isTabletDrawerActive ? true : undefined}
+      aria-label="Workspace navigation"
+      tabIndex={isTabletDrawerActive ? -1 : undefined}
+      inert={isInert || undefined}
+    >
       <div className="brand-bar">
         <a
           href={formatRoute(nowTarget)}
@@ -178,6 +229,16 @@ export function Sidebar({
           <BrandMark size={20} />
           <span>tuhdoo</span>
         </a>
+        {isTablet && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close navigation"
+            onClick={onCloseDrawer}
+          >
+            <CloseIcon size={14} />
+          </button>
+        )}
       </div>
 
       <RepoSwitcher

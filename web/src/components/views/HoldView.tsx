@@ -14,6 +14,7 @@ import {
   SearchIcon,
   SidebarIcon,
 } from "../primitives/Icons";
+import { SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { TaskList } from "../tasks/TaskList";
 
@@ -24,10 +25,13 @@ export interface HoldViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode: boolean;
   onUpdateRoute: (next: HoldRoute, options?: { replace?: boolean }) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
+  onToggleMobileSelectMode: () => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenCapture: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
@@ -51,10 +55,13 @@ export function HoldView({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode,
   onUpdateRoute,
   onVisualOrderChange,
   onActiveTaskIdsChange,
   onToggleSidebar,
+  onToggleMobileSelectMode,
+  onLongPressSelect,
   onOpenCapture,
   onOpenTask,
   onFocusTask,
@@ -223,8 +230,8 @@ export function HoldView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -289,9 +296,19 @@ export function HoldView({
         </div>
 
         <div className="vh-right">
+          {holdTasks.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary mobile-only-select"
+              aria-pressed={mobileSelectMode}
+              onClick={onToggleMobileSelectMode}
+            >
+              {mobileSelectMode ? "Done" : "Select"}
+            </button>
+          )}
           {store.repos.length > 0 && (
             <Tooltip label="New task" shortcut="C" placement="bottom">
-              <Button variant="primary" size="sm" onClick={onOpenCapture}>
+              <Button variant="primary" size="sm" className="hide-mobile" onClick={onOpenCapture}>
                 <PlusIcon size={12} />
                 <span className="btn-label-keep">New</span>
               </Button>
@@ -300,7 +317,13 @@ export function HoldView({
         </div>
       </header>
 
-      {holdTasks.length === 0 ? (
+      {!store.loaded && store.tasks.length === 0 ? (
+        <div className="view-scroll">
+          <div className="skel-page-pad" aria-busy="true" aria-label="Loading on hold tasks">
+            <SkeletonList rows={5} />
+          </div>
+        </div>
+      ) : holdTasks.length === 0 ? (
         <div className="view-scroll">
           <EmptyState
             icon={<CheckIcon size={22} />}
@@ -330,11 +353,13 @@ export function HoldView({
           focusedTaskId={focusedTaskId}
           openTaskId={openTaskId}
           selectedIds={selectedIds}
+          mobileSelectMode={mobileSelectMode}
           renderRowActions={renderMoveToReady}
           onToggleGroup={() => {}}
           onOpenTask={onOpenTask}
           onFocusTask={onFocusTask}
           onToggleSelect={onToggleSelect}
+          onLongPressSelect={onLongPressSelect}
           onOpenPicker={onOpenPicker}
           onNavigate={onNavigate}
         />

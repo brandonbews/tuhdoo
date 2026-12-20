@@ -1,6 +1,4 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import "./styles/tokens.css";
-import "./styles/app.css";
 import { AppShell } from "./components/shell/AppShell";
 import {
   getAppearance,

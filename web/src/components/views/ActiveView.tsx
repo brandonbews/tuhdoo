@@ -19,6 +19,7 @@ import type {
 } from "../../lib/uiPrefs";
 import type { TaskStatus, TaskView } from "../../types";
 import { DisplayPopover } from "../overlays/DisplayPopover";
+import { useIsPhone } from "../overlays/Picker";
 import { Button } from "../primitives/Button";
 import { EmptyState } from "../primitives/EmptyState";
 import {
@@ -30,6 +31,7 @@ import {
   SlidersIcon,
 } from "../primitives/Icons";
 import { SegmentedControl } from "../primitives/SegmentedControl";
+import { BoardSkeleton, SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { FilterBar, FilterBarControls, type ActiveFilters } from "../tasks/FilterBar";
 import { TaskBoard } from "../tasks/TaskBoard";
@@ -42,12 +44,15 @@ export interface ActiveViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode: boolean;
   overlayResetKey: number;
   onUpdateRoute: (next: ActiveRoute, options?: { replace?: boolean }) => void;
   onUpdateUiPrefs: (patch: Partial<UiPrefs>) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
+  onToggleMobileSelectMode: () => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenCapture: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
@@ -69,12 +74,15 @@ export function ActiveView({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode,
   overlayResetKey,
   onUpdateRoute,
   onUpdateUiPrefs,
   onVisualOrderChange,
   onActiveTaskIdsChange,
   onToggleSidebar,
+  onToggleMobileSelectMode,
+  onLongPressSelect,
   onOpenCapture,
   onOpenTask,
   onFocusTask,
@@ -84,6 +92,7 @@ export function ActiveView({
   onNavigate,
   onPushErrorToast,
 }: ActiveViewProps) {
+  const isPhone = useIsPhone();
   const layout: ActiveLayout = route.layout ?? uiPrefs.activeLayout;
   const groupBy: ActiveGroup = route.group ?? uiPrefs.activeGroup;
   const orderBy: ActiveOrder = route.order ?? uiPrefs.activeOrder;
@@ -407,8 +416,8 @@ export function ActiveView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -443,6 +452,17 @@ export function ActiveView({
         </div>
 
         <div className="vh-right">
+          {sortedTasks.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary mobile-only-select"
+              aria-pressed={mobileSelectMode}
+              onClick={onToggleMobileSelectMode}
+            >
+              {mobileSelectMode ? "Done" : "Select"}
+            </button>
+          )}
+
           <SegmentedControl
             ariaLabel="Active layout"
             value={layout}
@@ -469,7 +489,7 @@ export function ActiveView({
 
           {store.repos.length > 0 && (
             <Tooltip label="New task" shortcut="C" placement="bottom">
-              <Button variant="primary" size="sm" onClick={onOpenCapture}>
+              <Button variant="primary" size="sm" className="hide-mobile" onClick={onOpenCapture}>
                 <PlusIcon size={12} />
                 <span className="btn-label-keep">New</span>
               </Button>
@@ -486,7 +506,17 @@ export function ActiveView({
         onClearAll={handleClearFilters}
       />
 
-      {sortedTasks.length === 0 ? (
+      {!store.loaded && store.tasks.length === 0 ? (
+        layout === "board" ? (
+          <BoardSkeleton columns={isPhone ? 1 : 3} />
+        ) : (
+          <div className="view-scroll">
+            <div className="skel-page-pad" aria-busy="true" aria-label="Loading tasks">
+              <SkeletonList rows={7} />
+            </div>
+          </div>
+        )
+      ) : sortedTasks.length === 0 ? (
         <div className="view-scroll">
           <EmptyState
             icon={<CheckIcon size={22} />}
@@ -522,10 +552,12 @@ export function ActiveView({
           focusedTaskId={focusedTaskId}
           openTaskId={openTaskId}
           selectedIds={selectedIds}
+          mobileSelectMode={mobileSelectMode}
           onMoveStatus={onMoveStatus}
           onOpenTask={onOpenTask}
           onFocusTask={onFocusTask}
           onToggleSelect={onToggleSelect}
+          onLongPressSelect={onLongPressSelect}
           onOpenPicker={onOpenPicker}
           onNavigate={onNavigate}
         />
@@ -540,10 +572,12 @@ export function ActiveView({
           focusedTaskId={focusedTaskId}
           openTaskId={openTaskId}
           selectedIds={selectedIds}
+          mobileSelectMode={mobileSelectMode}
           onToggleGroup={handleToggleGroup}
           onOpenTask={onOpenTask}
           onFocusTask={onFocusTask}
           onToggleSelect={onToggleSelect}
+          onLongPressSelect={onLongPressSelect}
           onOpenPicker={onOpenPicker}
           onNavigate={onNavigate}
         />

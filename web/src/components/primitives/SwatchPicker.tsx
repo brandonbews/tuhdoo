@@ -8,7 +8,8 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useDialogFocus } from "../overlays/Picker";
+import { useDialogFocus, useIsPhone } from "../overlays/Picker";
+import { CloseIcon } from "./Icons";
 
 export interface SwatchOption {
   name: string;
@@ -67,6 +68,7 @@ export function SwatchPicker({
   onOpenChange,
   className = "",
 }: SwatchPickerProps) {
+  const isPhone = useIsPhone();
   const [open, setOpenState] = useState(false);
   const openRef = useRef(open);
   openRef.current = open;
@@ -89,6 +91,7 @@ export function SwatchPicker({
   const popoverRef = useRef<HTMLDivElement>(null);
   const hexInputRef = useRef<HTMLInputElement>(null);
   const prevResetKeyRef = useRef(resetKey);
+  const titleId = useId();
   const inputId = useId();
   const errId = useId();
 
@@ -108,7 +111,7 @@ export function SwatchPicker({
   }, [open, value]);
 
   useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !popoverRef.current) return;
+    if (!open || isPhone || !triggerRef.current || !popoverRef.current) return;
     const anchorRect = triggerRef.current.getBoundingClientRect();
     const popRect = popoverRef.current.getBoundingClientRect();
     const margin = 8;
@@ -121,12 +124,13 @@ export function SwatchPicker({
       ? anchorRect.bottom + 6
       : Math.max(margin, anchorRect.top - popRect.height - 6);
     setPos({ top, left });
-  }, [open]);
+  }, [open, isPhone]);
 
   useDialogFocus({
     open,
     containerRef: popoverRef,
-    initialFocusRef: hexInputRef,
+    initialFocusRef: isPhone ? undefined : hexInputRef,
+    skipAutoFocus: isPhone,
     restoreFocusTo: triggerRef.current,
   });
 
@@ -196,20 +200,39 @@ export function SwatchPicker({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className={`popover-layer${aboveModal ? " is-above-modal" : ""}`}
+            className={`${isPhone ? "sheet-backdrop" : "popover-layer"}${aboveModal ? " is-above-modal" : ""}`}
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
           >
             <div
               ref={popoverRef}
-              className="popover swatch-pop"
+              className={isPhone ? "bottom-sheet swatch-sheet" : "popover swatch-pop"}
               role="dialog"
               aria-modal="true"
-              aria-label={ariaLabel}
+              aria-labelledby={isPhone ? titleId : undefined}
+              aria-label={isPhone ? undefined : ariaLabel}
               tabIndex={-1}
-              style={{ top: pos.top, left: pos.left }}
+              style={isPhone ? undefined : { top: pos.top, left: pos.left }}
             >
+              {isPhone && (
+                <>
+                  <div className="sheet-grab" aria-hidden="true" />
+                  <div className="sheet-head">
+                    <span id={titleId} className="sheet-title">
+                      {ariaLabel}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-icon"
+                      aria-label="Close"
+                      onClick={() => setOpen(false)}
+                    >
+                      <CloseIcon size={15} />
+                    </button>
+                  </div>
+                </>
+              )}
               <div className="swatch-grid" role="radiogroup" aria-label="Preset colors">
                 {swatches.map((s) => {
                   const checked = value?.toLowerCase() === s.hex.toLowerCase();

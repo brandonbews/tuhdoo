@@ -71,8 +71,11 @@ const ROUND_TRIP_CASES: Array<{ label: string; route: NavigableRoute; expectedSu
 ];
 
 describe("router", () => {
-  it("uses /next as the active base path", () => {
-    expect(BASE_PATH).toBe("/next");
+  it("uses root as the active base path", () => {
+    expect(BASE_PATH).toBe("");
+    expect(parseRoute("/")).toEqual({ kind: "now" });
+    expect(parseRoute("/next")).toEqual({ kind: "not_found", path: "/next" });
+    expect(parseRoute("/next/now")).toEqual({ kind: "not_found", path: "/next/now" });
   });
 
   for (const base of BASES) {

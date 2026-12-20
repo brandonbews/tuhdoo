@@ -229,7 +229,7 @@ git -C "$SEED_REPO" ls-tree -r --name-only refs/tuhdoo/data | tee "$PROOF_DIR/02
 **What a user sees:** Tasks created in `inbox` can be triaged (`ready` -> `in_progress` -> `done`), tagged with labels, commented on, searched with full-text search (SQLite FTS5), and broadcast in real time over Server-Sent Events (`/api/v1/events`) so open Web App tabs update immediately.
 
 **Ways a user reaches it:**
-- Embedded Web App views (`Inbox`, `Active`, `Epics`, `On Hold`, `Done`, Slide-over Detail Sheet, `/` search)
+- Embedded Web App views (`Now`, `Inbox`, `Active` board + list, `Epics`, `On hold`, `Done`, `Settings`, resizable split-pane & full-page task detail at `/t/:repo/:displayId`, `⌘K` command palette, `/` search)
 - Direct REST/SSE clients against `/api/v1/*` and `/api/v1/events`
 
 **How to drive it:**
@@ -289,7 +289,7 @@ cat "$PROOF_DIR/03-sse.log"
 **What a user sees:** Visiting the daemon URL serves the React Web App directly from the single binary (no Node runtime), falls back unknown client routes to `index.html`, returns JSON `404` for unknown `/api/*` paths, rejects non-local `Host` / mismatched `Origin` headers with `403` when unauthenticated, and enforces Bearer auth (`401` vs `200`) when configured.
 
 **Ways a user reaches it:**
-- `tuhdoo open` or browser at `http://127.0.0.1:<port>`
+- `tuhdoo open` or browser at `http://127.0.0.1:<port>` (routes: `/`, `/now`, `/inbox`, `/active`, `/epics`, `/epics/:id`, `/hold`, `/done`, `/settings`, `/t/:repo/:displayId`, `/t/:repo/:displayId/full`)
 - Hosted/authenticated mode: `TUHDOO_AUTH_TOKEN=<secret> tuhdoo serve --hosted`
 
 **How to drive it:**
@@ -329,7 +329,7 @@ AUTH_URL="$(printf '%s\n' "$AUTH_INFO" | awk -F= '$1=="TUHDOO_URL"{print $2}')"
 - `04-bearer-auth.txt` shows `200` on `/api/v1/health`, `401` on unauthenticated `/api/v1/repos`, and `200` with the Bearer header (and proves two isolated daemons run side by side).
 
 **Gotchas:**
-- No headless browser driver is bundled in this repo, so interactive DOM clicks, React state rendering, and keyboard shortcuts (`C`, `/`, `J`/`K`, `Enter`, `Esc`) are not exercised by `curl`. Open `$TUHDOO_URL` in a browser or use a browser tool when verifying frontend UI changes.
+- No headless browser driver is bundled in this repo, so interactive DOM clicks, React state rendering, responsive layouts, and keyboard shortcuts (`⌘K`, `C`, `/`, `[`, `?`, `G N/I/A/E/H/D/S`, `J`/`K`, `Enter`/`O`, `⌘↵`, `S`/`P`/`E`/`L`, `X`, `R`, `1`–`6`, `Esc`) are not exercised by `curl`. Open `$TUHDOO_URL` in a browser or use a browser tool when verifying frontend UI changes.
 - Debug builds (`target/debug/tuhdoo`) read `web/dist/` from disk via `rust-embed`, while release builds (`--release` / `make release`) compile `web/dist/` into the binary. Rebuild `web/dist/` after any `web/` change.
 
 ---

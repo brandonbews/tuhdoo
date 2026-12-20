@@ -33,7 +33,7 @@ import {
   type TaskStatus,
   type TaskView,
 } from "../../types";
-import { Picker, type PickerOption } from "../overlays/Picker";
+import { Picker, useIsPhone, type PickerOption } from "../overlays/Picker";
 import { Avatar } from "../primitives/Avatar";
 import { Button } from "../primitives/Button";
 import {
@@ -144,6 +144,7 @@ export function TaskDetail({
   onPostAndMarkReady,
   onPushErrorToast,
 }: TaskDetailProps) {
+  const isPhone = useIsPhone();
   const [titleField, setTitleField] = useState<EditableFieldState>(() =>
     createEditableField(task?.title ?? ""),
   );
@@ -514,13 +515,15 @@ export function TaskDetail({
             </button>
             <span className="mono detail-crumb-id">{missingDisplayId}</span>
           </div>
-          <div className="detail-nav-group">
-            <Tooltip label="Close" shortcut="Esc" placement="bottom">
-              <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-                <CloseIcon size={14} />
-              </button>
-            </Tooltip>
-          </div>
+          {!isPhone && (
+            <div className="detail-nav-group">
+              <Tooltip label="Close" shortcut="Esc" placement="bottom">
+                <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+                  <CloseIcon size={14} />
+                </button>
+              </Tooltip>
+            </div>
+          )}
         </div>
 
         <div className="not-found-pane">
@@ -553,23 +556,30 @@ export function TaskDetail({
       <div className="task-detail-root">
         <div className="detail-header">
           <div className="detail-crumb">
-            {mode === "full" && (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
-                <ChevronIcon dir="left" size={12} />
+            {(mode === "full" || isPhone) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost detail-back-btn"
+                aria-label="Back"
+                onClick={onClose}
+              >
+                <ChevronIcon dir="left" size={14} />
                 <span>Back</span>
               </button>
             )}
             <span className="mono detail-crumb-id">{missingDisplayId}</span>
           </div>
-          <div className="detail-nav-group">
-            <Tooltip label="Close" shortcut="Esc" placement="bottom">
-              <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-                <CloseIcon size={14} />
-              </button>
-            </Tooltip>
-          </div>
+          {!isPhone && (
+            <div className="detail-nav-group">
+              <Tooltip label="Close" shortcut="Esc" placement="bottom">
+                <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+                  <CloseIcon size={14} />
+                </button>
+              </Tooltip>
+            </div>
+          )}
         </div>
-        <div className="detail-scroll">
+        <div className="detail-scroll" aria-busy="true">
           <Skeleton width="78%" height={24} />
           <Skeleton width="45%" height={14} />
           <Skeleton width="100%" height={80} />
@@ -702,12 +712,18 @@ export function TaskDetail({
   const noteCount = task.notes.length;
   const noteCountLabel = noteCount === 1 ? "1 note" : `${noteCount} notes`;
 
+  const showBackBtn = mode === "full" || isPhone;
   const headerEl = (
     <div className="detail-header">
       <div className="detail-crumb">
-        {mode === "full" && (
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
-            <ChevronIcon dir="left" size={12} />
+        {showBackBtn && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost detail-back-btn"
+            aria-label="Back"
+            onClick={onClose}
+          >
+            <ChevronIcon dir="left" size={14} />
             <span>Back</span>
           </button>
         )}
@@ -737,7 +753,7 @@ export function TaskDetail({
       </div>
 
       <div className="detail-nav-group">
-        {posIdx >= 0 && (
+        {posIdx >= 0 && !isPhone && (
           <>
             <span className="detail-pos">
               {posIdx + 1} / {visualTaskIds.length}
@@ -776,25 +792,29 @@ export function TaskDetail({
             <LinkIcon size={14} />
           </button>
         </Tooltip>
-        <Tooltip
-          label={mode === "full" ? "Back to split pane" : "Open full page"}
-          shortcut="⌘↵"
-          placement="bottom"
-        >
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={mode === "full" ? "Back to split pane" : "Open full page"}
-            onClick={onToggleFull}
-          >
-            <ExpandIcon size={14} />
-          </button>
-        </Tooltip>
-        <Tooltip label="Close" shortcut="Esc" placement="bottom">
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon size={14} />
-          </button>
-        </Tooltip>
+        {!isPhone && (
+          <>
+            <Tooltip
+              label={mode === "full" ? "Back to split pane" : "Open full page"}
+              shortcut="⌘↵"
+              placement="bottom"
+            >
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={mode === "full" ? "Back to split pane" : "Open full page"}
+                onClick={onToggleFull}
+              >
+                <ExpandIcon size={14} />
+              </button>
+            </Tooltip>
+            <Tooltip label="Close" shortcut="Esc" placement="bottom">
+              <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+                <CloseIcon size={14} />
+              </button>
+            </Tooltip>
+          </>
+        )}
       </div>
     </div>
   );

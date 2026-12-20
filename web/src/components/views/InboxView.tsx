@@ -27,6 +27,7 @@ import { Kbd } from "../primitives/Kbd";
 import { LabelChip } from "../primitives/LabelChip";
 import { RepoBadge } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
+import { InboxStackSkeleton, SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { TaskList } from "../tasks/TaskList";
 
@@ -37,11 +38,14 @@ export interface InboxViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode: boolean;
   onUpdateRoute: (next: InboxRoute, options?: { replace?: boolean }) => void;
   onUpdateUiPrefs: (patch: Partial<UiPrefs>) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
+  onToggleMobileSelectMode: () => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenCapture: () => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string | null) => void;
@@ -82,11 +86,14 @@ export function InboxView({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode,
   onUpdateRoute,
   onUpdateUiPrefs,
   onVisualOrderChange,
   onActiveTaskIdsChange,
   onToggleSidebar,
+  onToggleMobileSelectMode,
+  onLongPressSelect,
   onOpenCapture,
   onOpenTask,
   onFocusTask,
@@ -225,8 +232,8 @@ export function InboxView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -250,6 +257,17 @@ export function InboxView({
         </div>
 
         <div className="vh-right">
+          {viewMode === "list" && inboxItems.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary mobile-only-select"
+              aria-pressed={mobileSelectMode}
+              onClick={onToggleMobileSelectMode}
+            >
+              {mobileSelectMode ? "Done" : "Select"}
+            </button>
+          )}
+
           <SegmentedControl
             ariaLabel="Inbox layout"
             value={viewMode}
@@ -259,7 +277,7 @@ export function InboxView({
 
           {store.repos.length > 0 && (
             <Tooltip label="New task" shortcut="C" placement="bottom">
-              <Button variant="primary" size="sm" onClick={onOpenCapture}>
+              <Button variant="primary" size="sm" className="hide-mobile" onClick={onOpenCapture}>
                 <PlusIcon size={12} />
                 <span className="btn-label-keep">New</span>
               </Button>
@@ -268,7 +286,17 @@ export function InboxView({
         </div>
       </header>
 
-      {inboxItems.length === 0 ? (
+      {!store.loaded && store.tasks.length === 0 ? (
+        <div className="view-scroll">
+          {viewMode === "list" ? (
+            <div className="skel-page-pad" aria-busy="true" aria-label="Loading inbox">
+              <SkeletonList rows={6} />
+            </div>
+          ) : (
+            <InboxStackSkeleton />
+          )}
+        </div>
+      ) : inboxItems.length === 0 ? (
         <div className="view-scroll">
           <EmptyState
             icon={<CheckIcon size={24} />}
@@ -309,10 +337,12 @@ export function InboxView({
           focusedTaskId={focusedTaskId}
           openTaskId={openTaskId}
           selectedIds={selectedIds}
+          mobileSelectMode={mobileSelectMode}
           onToggleGroup={() => {}}
           onOpenTask={onOpenTask}
           onFocusTask={(id) => onFocusTask(id)}
           onToggleSelect={onToggleSelect}
+          onLongPressSelect={onLongPressSelect}
           onOpenPicker={onOpenPicker}
           onNavigate={onNavigate}
           renderRowActions={renderListRowActions}

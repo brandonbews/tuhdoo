@@ -38,6 +38,25 @@ export function useIsPhone(): boolean {
   return isPhone;
 }
 
+export function useIsTablet(): boolean {
+  const [isTablet, setIsTablet] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 641px) and (max-width: 1024px)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 641px) and (max-width: 1024px)");
+    const update = () => setIsTablet(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  return isTablet;
+}
+
 export function useDialogFocus(options: {
   open: boolean;
   trapActive?: boolean;

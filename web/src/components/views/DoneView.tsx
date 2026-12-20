@@ -8,6 +8,7 @@ import type { TaskView } from "../../types";
 import { Button } from "../primitives/Button";
 import { EmptyState } from "../primitives/EmptyState";
 import { CheckIcon, CloseIcon, SearchIcon, SidebarIcon } from "../primitives/Icons";
+import { SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
 import { TaskList } from "../tasks/TaskList";
 
@@ -18,10 +19,13 @@ export interface DoneViewProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  mobileSelectMode: boolean;
   onUpdateRoute: (next: DoneRoute, options?: { replace?: boolean }) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
-  onToggleSidebar: () => void;
+  onToggleSidebar: (anchor?: HTMLElement | null) => void;
+  onToggleMobileSelectMode: () => void;
+  onLongPressSelect?: (taskId: string) => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
   onToggleSelect: (taskId: string, shiftKey: boolean) => void;
@@ -41,10 +45,13 @@ export function DoneView({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  mobileSelectMode,
   onUpdateRoute,
   onVisualOrderChange,
   onActiveTaskIdsChange,
   onToggleSidebar,
+  onToggleMobileSelectMode,
+  onLongPressSelect,
   onOpenTask,
   onFocusTask,
   onToggleSelect,
@@ -207,8 +214,8 @@ export function DoneView({
             <button
               type="button"
               className="icon-btn sidebar-open-btn"
-              aria-label="Expand sidebar"
-              onClick={onToggleSidebar}
+              aria-label="Open navigation"
+              onClick={(e) => onToggleSidebar(e.currentTarget)}
             >
               <SidebarIcon size={14} />
             </button>
@@ -271,9 +278,27 @@ export function DoneView({
             )}
           </div>
         </div>
+        {allClosedIds.length > 0 && (
+          <div className="vh-right">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary mobile-only-select"
+              aria-pressed={mobileSelectMode}
+              onClick={onToggleMobileSelectMode}
+            >
+              {mobileSelectMode ? "Done" : "Select"}
+            </button>
+          </div>
+        )}
       </header>
 
-      {groups.length === 0 ? (
+      {!store.loaded && store.tasks.length === 0 ? (
+        <div className="view-scroll">
+          <div className="skel-page-pad" aria-busy="true" aria-label="Loading completed tasks">
+            <SkeletonList rows={6} />
+          </div>
+        </div>
+      ) : groups.length === 0 ? (
         <div className="view-scroll">
           <EmptyState
             icon={<CheckIcon size={22} />}
@@ -303,10 +328,12 @@ export function DoneView({
           focusedTaskId={focusedTaskId}
           openTaskId={openTaskId}
           selectedIds={selectedIds}
+          mobileSelectMode={mobileSelectMode}
           onToggleGroup={handleToggleGroup}
           onOpenTask={onOpenTask}
           onFocusTask={onFocusTask}
           onToggleSelect={onToggleSelect}
+          onLongPressSelect={onLongPressSelect}
           onOpenPicker={onOpenPicker}
           onNavigate={onNavigate}
         />

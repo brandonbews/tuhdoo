@@ -5,6 +5,7 @@ import { ChevronIcon, PlusIcon } from "../primitives/Icons";
 import { RepoMonogram } from "../primitives/RepoBadge";
 
 interface RepoSwitcherProps {
+  variant?: "sidebar" | "mobile";
   repos: RepoView[];
   scope: string;
   open: boolean;
@@ -14,6 +15,7 @@ interface RepoSwitcherProps {
 }
 
 export function RepoSwitcher({
+  variant = "sidebar",
   repos,
   scope,
   open,
@@ -51,66 +53,90 @@ export function RepoSwitcher({
     return repoItems;
   }, [repos]);
 
+  const isMobile = variant === "mobile";
   const labelText = currentRepo
     ? currentRepo.name
     : repos.length > 0
       ? "All repos"
-      : "No repositories";
+      : isMobile
+        ? "Attach repo"
+        : "No repositories";
   const ariaLabel = `Repository: ${labelText}${scopeFailing ? ", sync failing" : ""}`;
 
-  return (
-    <div className="sidebar-repo">
-      <button
-        ref={triggerRef}
-        type="button"
-        className="repo-trigger"
-        aria-haspopup={repos.length > 0 ? "listbox" : "dialog"}
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={() => {
-          if (repos.length === 0) {
-            onOpenAttachRepo();
-          } else {
-            onOpenChange(!open);
-          }
-        }}
-      >
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      className={isMobile ? "mobile-repo-pill" : "repo-trigger"}
+      aria-haspopup={repos.length > 0 ? "listbox" : "dialog"}
+      aria-expanded={open}
+      aria-label={ariaLabel}
+      onClick={() => {
+        if (repos.length === 0) {
+          onOpenAttachRepo();
+        } else {
+          onOpenChange(!open);
+        }
+      }}
+    >
+      {repos.length > 0 ? (
         <RepoMonogram
           prefix={currentRepo ? currentRepo.prefix : "ALL"}
           color={currentRepo?.color ?? null}
+          small={isMobile}
         />
-        <span className="repo-trigger-name truncate">{labelText}</span>
-        {scopeFailing && <span className="sync-err-dot" aria-hidden="true" />}
-        <span className="repo-trigger-chevron">
-          <ChevronIcon dir="down" size={12} />
-        </span>
-      </button>
+      ) : (
+        <span className={`repo-prefix${isMobile ? " sm" : ""}`}>+</span>
+      )}
+      <span className="repo-trigger-name truncate">{labelText}</span>
+      {scopeFailing && <span className="sync-err-dot" aria-hidden="true" />}
+      <span className="repo-trigger-chevron">
+        <ChevronIcon dir="down" size={isMobile ? 11 : 12} />
+      </span>
+    </button>
+  );
 
-      <Picker
-        open={open}
-        anchor={triggerRef.current}
-        title="Switch repository"
-        placeholder="Filter repositories…"
-        options={options}
-        selectedValues={scope ? [scope] : []}
-        enableNumberShortcuts
-        emptyText="No matching repositories"
-        onSelect={onSelectScope}
-        onClose={() => onOpenChange(false)}
-        footer={
-          <button
-            type="button"
-            className="picker-item picker-footer-action"
-            onClick={() => {
-              onOpenChange(false);
-              onOpenAttachRepo();
-            }}
-          >
-            <PlusIcon size={12} />
-            <span>Attach repository…</span>
-          </button>
-        }
-      />
+  const pickerEl = (
+    <Picker
+      open={open}
+      anchor={triggerRef.current}
+      title="Switch repository"
+      placeholder="Filter repositories…"
+      options={options}
+      selectedValues={scope ? [scope] : []}
+      enableNumberShortcuts
+      emptyText="No matching repositories"
+      onSelect={onSelectScope}
+      onClose={() => onOpenChange(false)}
+      footer={
+        <button
+          type="button"
+          className={isMobile ? "sheet-row picker-footer-action" : "picker-item picker-footer-action"}
+          onClick={() => {
+            onOpenChange(false);
+            onOpenAttachRepo();
+          }}
+        >
+          <PlusIcon size={12} />
+          <span>Attach repository…</span>
+        </button>
+      }
+    />
+  );
+
+  if (isMobile) {
+    return (
+      <>
+        {triggerButton}
+        {pickerEl}
+      </>
+    );
+  }
+
+  return (
+    <div className="sidebar-repo">
+      {triggerButton}
+      {pickerEl}
     </div>
   );
 }
