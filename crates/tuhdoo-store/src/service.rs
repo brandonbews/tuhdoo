@@ -22,6 +22,17 @@ use tuhdoo_git::{
     import_v0_branch, sync_once, validate_remote_url,
 };
 
+/// Trim and validate an optional CSS hex color (`#RGB` or `#RRGGBB`), treating `None` or blank as `None`.
+pub fn normalize_optional_hex_color(color: Option<&str>) -> Result<Option<String>, StoreError> {
+    match color.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(raw) if is_valid_hex_color(raw) => Ok(Some(raw.to_string())),
+        Some(raw) => Err(StoreError::InvalidInput(format!(
+            "invalid hex color: {raw} (expected #RGB or #RRGGBB)"
+        ))),
+    }
+}
+
 /// Live change event broadcast to SSE subscribers (Web UI tabs / Tailscale clients).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -54,6 +65,8 @@ pub struct RepoView {
     pub name: String,
     pub local_path: String,
     pub prefix: String,
+    #[serde(default)]
+    pub color: Option<String>,
     pub ledger_remote: Option<String>,
     pub labels: Vec<LabelView>,
     pub sync: SyncStatusView,
@@ -570,6 +583,7 @@ impl Store {
         let g = self.inner.lock().unwrap();
         let mut out = Vec::with_capacity(g.config.repos.len());
         for r in &g.config.repos {
+            let color = g.cache.get_repo_color(&r.id)?;
             let sync = g.cache.get_sync_status(&r.id)?;
             let labels = g.cache.query_labels(Some(&r.id))?;
             out.push(RepoView {
@@ -577,6 +591,7 @@ impl Store {
                 name: r.name.clone(),
                 local_path: r.local_path.display().to_string(),
                 prefix: r.prefix.clone(),
+                color,
                 ledger_remote: r.ledger_remote.clone(),
                 labels,
                 sync,
@@ -593,6 +608,7 @@ impl Store {
             .iter()
             .find(|r| r.id == repo_id)
             .ok_or_else(|| StoreError::RepoNotFound(repo_id.to_string()))?;
+        let color = g.cache.get_repo_color(&r.id)?;
         let sync = g.cache.get_sync_status(&r.id)?;
         let labels = g.cache.query_labels(Some(&r.id))?;
         Ok(RepoView {
@@ -600,10 +616,55 @@ impl Store {
             name: r.name.clone(),
             local_path: r.local_path.display().to_string(),
             prefix: r.prefix.clone(),
+            color,
             ledger_remote: r.ledger_remote.clone(),
             labels,
             sync,
         })
+    }
+
+    pub fn set_repo_color(&self, repo: &str, color: Option<&str>) -> Result<RepoView, StoreError> {
+        let normalized_color = normalize_optional_hex_color(color)?;
+
+        let repo_id = self.resolve_repo_id(repo)?;
+        self.ensure_loaded(&repo_id)?;
+
+        {
+            let mut g = self.inner.lock().unwrap();
+            let inner = &mut *g;
+            let now = system_now_ms();
+            let ts = inner.clock.tick(now);
+
+            let loaded = inner
+                .loaded
+                .get_mut(&repo_id)
+                .ok_or_else(|| StoreError::RepoNotFound(repo_id.clone()))?;
+
+            let mut next_state = loaded.state.clone();
+            next_state.meta.color.set(normalized_color, ts);
+
+            let parents: Vec<&str> = loaded.head_oid.as_deref().into_iter().collect();
+            let new_oid =
+                loaded
+                    .git_repo
+                    .write_state(&next_state, &parents, "tuhdoo: update repo color")?;
+            loaded.head_oid = Some(new_oid.clone());
+            loaded.state = next_state;
+
+            let git_repo = loaded.git_repo.clone();
+            inner
+                .cache
+                .rebuild_repo(&repo_id, Some(&new_oid), &loaded.state)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.mark_dirty(repo_id.clone(), git_repo);
+            }
+        }
+
+        let _ = self.events.send(StoreEvent::RepoUpdated {
+            repo_id: repo_id.clone(),
+        });
+
+        self.get_repo_view(&repo_id)
     }
 
     pub fn list_labels(&self, repo_id: Option<&str>) -> Result<Vec<LabelView>, StoreError> {
@@ -845,22 +906,11 @@ impl Store {
         repo_arg: &str,
         input: UpsertEpicInput,
     ) -> Result<EpicView, StoreError> {
-        let normalized_color: Option<Option<String>> = match input.color {
-            None => None,
-            Some(None) => Some(None),
-            Some(Some(raw)) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else if is_valid_hex_color(trimmed) {
-                    Some(Some(trimmed.to_string()))
-                } else {
-                    return Err(StoreError::InvalidInput(format!(
-                        "invalid hex color: {trimmed} (expected #RGB or #RRGGBB)"
-                    )));
-                }
-            }
-        };
+        let normalized_color: Option<Option<String>> = input
+            .color
+            .as_ref()
+            .map(|opt| normalize_optional_hex_color(opt.as_deref()))
+            .transpose()?;
 
         let repo_id = self.resolve_repo_id(repo_arg)?;
         self.ensure_loaded(&repo_id)?;

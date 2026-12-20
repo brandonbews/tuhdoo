@@ -32,6 +32,10 @@ impl Hlc {
             node: String::new(),
         }
     }
+
+    pub fn is_zero(&self) -> bool {
+        self.wall_ms == 0 && self.logical == 0 && self.node.is_empty()
+    }
 }
 
 /// Stateful HLC generator for a single daemon / node.

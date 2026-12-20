@@ -10,4 +10,7 @@ pub use cache::{
 };
 pub use config::{DEFAULT_BIND, DEFAULT_SYNC_DEBOUNCE_MS, DaemonConfig, RepoEntry, StorePaths};
 pub use error::StoreError;
-pub use service::{CreateTaskInput, RepoView, Store, StoreEvent, UpdateTaskInput, UpsertEpicInput};
+pub use service::{
+    CreateTaskInput, RepoView, Store, StoreEvent, UpdateTaskInput, UpsertEpicInput,
+    normalize_optional_hex_color,
+};

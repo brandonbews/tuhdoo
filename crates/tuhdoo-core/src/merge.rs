@@ -38,6 +38,7 @@ pub fn merge_meta(a: &Meta, b: &Meta) -> Meta {
         schema_version: a.schema_version.max(b.schema_version).max(SCHEMA_VERSION),
         prefix,
         next_seq: a.next_seq.max(b.next_seq).max(1),
+        color: a.color.merge(&b.color),
         labels,
     }
 }

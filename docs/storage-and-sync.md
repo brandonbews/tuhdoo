@@ -19,13 +19,15 @@ Instead of a regular branch under `refs/heads/*`, tuhdoo commits into a custom G
 ## Object layout inside the ref
 
 ```text
-meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, labels: { ... } }
+meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, color: { ... }, labels: { ... } }
 epics/<ulid>.json          # Per-field HLC-stamped JSON
 tasks/<ulid>.json          # Per-field HLC-stamped JSON
 notes/<entity_ulid>.jsonl  # Append-only JSONL, merged by note ID set-union
 ```
 
 Every entity has a stable ULID primary key (`id`) and tasks carry a human-friendly sequential display ID (`TUH-14`).
+
+When syncing a repository across multiple machines, upgrade every machine before setting its `color` — older binaries ignore unknown fields in `meta.json` and will drop `color` on their next write.
 
 ## Conflict-free offline merging
 

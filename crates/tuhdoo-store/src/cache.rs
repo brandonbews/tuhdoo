@@ -10,7 +10,22 @@ use tuhdoo_core::{
     normalize_labels,
 };
 
-const CACHE_SCHEMA_VERSION: &str = "2";
+const CACHE_SCHEMA_VERSION: &str = "3";
+
+const TASK_VIEW_SELECT: &str = "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
+                    t.status, t.priority, t.epic_id, e.title, e.color,
+                    t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
+                    t.created_at, t.updated_at, t.closed_at,
+                    (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id),
+                    ln.id, ln.entity_id, ln.actor, ln.is_agent, ln.body, ln.created_at
+             FROM tasks t
+             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id AND e.deleted_at IS NULL
+             LEFT JOIN notes ln ON ln.repo_id = t.repo_id AND ln.id = (
+                 SELECT n.id FROM notes n
+                 WHERE n.repo_id = t.repo_id AND n.entity_id = t.id
+                 ORDER BY n.created_at DESC, n.id DESC
+                 LIMIT 1
+             )";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskFilter {
@@ -54,6 +69,7 @@ pub struct TaskView {
     pub updated_at: u64,
     pub closed_at: Option<u64>,
     pub note_count: u64,
+    pub latest_note: Option<Note>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +173,7 @@ impl CacheDb {
                 "DROP TABLE IF EXISTS tasks_fts;
                  DROP TABLE IF EXISTS task_labels;
                  DROP TABLE IF EXISTS repo_labels;
+                 DROP TABLE IF EXISTS repo_meta;
                  DROP TABLE IF EXISTS notes;
                  DROP TABLE IF EXISTS tasks;
                  DROP TABLE IF EXISTS epics;
@@ -167,6 +184,11 @@ impl CacheDb {
                      head_oid TEXT,
                      last_synced_at INTEGER,
                      last_error TEXT
+                 );
+
+                 CREATE TABLE repo_meta (
+                     repo_id TEXT PRIMARY KEY,
+                     color TEXT
                  );
 
                  CREATE TABLE repo_labels (
@@ -419,6 +441,12 @@ impl CacheDb {
         }
 
         tx.execute(
+            "INSERT INTO repo_meta (repo_id, color) VALUES (?1, ?2)
+             ON CONFLICT(repo_id) DO UPDATE SET color = excluded.color",
+            params![repo_id, state.meta.color.value],
+        )?;
+
+        tx.execute(
             "INSERT INTO repo_sync (repo_id, head_oid, last_synced_at, last_error)
              VALUES (?1, ?2, (SELECT last_synced_at FROM repo_sync WHERE repo_id = ?1),
                      (SELECT last_error FROM repo_sync WHERE repo_id = ?1))
@@ -474,6 +502,18 @@ impl CacheDb {
             last_synced_at: None,
             last_error: None,
         }))
+    }
+
+    pub fn get_repo_color(&self, repo_id: &str) -> Result<Option<String>, StoreError> {
+        let color: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT color FROM repo_meta WHERE repo_id = ?1",
+                params![repo_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(color.flatten())
     }
 
     pub fn query_labels(&self, repo_id: Option<&str>) -> Result<Vec<LabelView>, StoreError> {
@@ -575,20 +615,8 @@ impl CacheDb {
              WHERE repo_id = ?1 AND entity_id = ?2
              ORDER BY created_at ASC, id ASC",
         )?;
-        let note_rows = nstmt.query_map(params![&epic.repo_id, &epic.id], |r| {
-            let id_s: String = r.get(0)?;
-            let ent_s: String = r.get(1)?;
-            let id: EntityId = id_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let entity_id: EntityId = ent_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(Note {
-                id,
-                entity_id,
-                actor: r.get(2)?,
-                is_agent: r.get::<_, i64>(3)? != 0,
-                body: r.get(4)?,
-                created_at: r.get::<_, i64>(5)? as u64,
-            })
-        })?;
+        let note_rows =
+            nstmt.query_map(params![&epic.repo_id, &epic.id], |r| map_note_row(r, 0))?;
         let mut notes = Vec::new();
         for n in note_rows {
             notes.push(n?);
@@ -604,15 +632,7 @@ impl CacheDb {
     }
 
     pub fn query_tasks(&self, filter: &TaskFilter) -> Result<Vec<TaskView>, StoreError> {
-        let mut sql = String::from(
-            "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
-                    t.status, t.priority, t.epic_id, e.title, e.color,
-                    t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
-                    t.created_at, t.updated_at, t.closed_at,
-                    (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
-             FROM tasks t
-             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id AND e.deleted_at IS NULL",
-        );
+        let mut sql = String::from(TASK_VIEW_SELECT);
 
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -714,15 +734,9 @@ impl CacheDb {
             .strip_prefix("tuh-")
             .or_else(|| needle.strip_prefix("t-"))
             .unwrap_or(needle);
-        let mut sql = String::from(
-            "SELECT t.repo_id, t.id, t.seq, t.display_id, t.title, t.description,
-                    t.status, t.priority, t.epic_id, e.title, e.color,
-                    t.blocked_reason, t.blocked_by_json, t.labels_json, t.active_agent_json,
-                    t.created_at, t.updated_at, t.closed_at,
-                    (SELECT COUNT(*) FROM notes n WHERE n.repo_id = t.repo_id AND n.entity_id = t.id)
-             FROM tasks t
-             LEFT JOIN epics e ON e.repo_id = t.repo_id AND e.id = t.epic_id AND e.deleted_at IS NULL
-             WHERE t.deleted_at IS NULL AND (t.id = ?1 OR t.id = ?2 OR t.display_id = ?1 COLLATE NOCASE)",
+        let mut sql = format!(
+            "{TASK_VIEW_SELECT}
+             WHERE t.deleted_at IS NULL AND (t.id = ?1 OR t.id = ?2 OR t.display_id = ?1 COLLATE NOCASE)"
         );
         let mut values: Vec<rusqlite::types::Value> =
             vec![needle.to_string().into(), ulid_candidate.to_string().into()];
@@ -747,20 +761,8 @@ impl CacheDb {
              WHERE repo_id = ?1 AND entity_id = ?2
              ORDER BY created_at ASC, id ASC",
         )?;
-        let note_rows = nstmt.query_map(params![&task.repo_id, &task.id], |r| {
-            let id_s: String = r.get(0)?;
-            let ent_s: String = r.get(1)?;
-            let id: EntityId = id_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let entity_id: EntityId = ent_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(Note {
-                id,
-                entity_id,
-                actor: r.get(2)?,
-                is_agent: r.get::<_, i64>(3)? != 0,
-                body: r.get(4)?,
-                created_at: r.get::<_, i64>(5)? as u64,
-            })
-        })?;
+        let note_rows =
+            nstmt.query_map(params![&task.repo_id, &task.id], |r| map_note_row(r, 0))?;
 
         let mut notes = Vec::new();
         for n in note_rows {
@@ -784,6 +786,11 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
 
+    let latest_note = match r.get::<_, Option<String>>(19)? {
+        Some(_) => Some(map_note_row(r, 19)?),
+        None => None,
+    };
+
     Ok(TaskView {
         repo_id: r.get(0)?,
         id: r.get(1)?,
@@ -804,6 +811,22 @@ fn map_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskView> {
         updated_at: r.get::<_, i64>(16)? as u64,
         closed_at: r.get::<_, Option<i64>>(17)?.map(|v| v as u64),
         note_count: r.get::<_, i64>(18)? as u64,
+        latest_note,
+    })
+}
+
+fn map_note_row(r: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Note> {
+    let id_s: String = r.get(offset)?;
+    let ent_s: String = r.get(offset + 1)?;
+    let id: EntityId = id_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let entity_id: EntityId = ent_s.parse().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(Note {
+        id,
+        entity_id,
+        actor: r.get(offset + 2)?,
+        is_agent: r.get::<_, i64>(offset + 3)? != 0,
+        body: r.get(offset + 4)?,
+        created_at: r.get::<_, i64>(offset + 5)? as u64,
     })
 }
 

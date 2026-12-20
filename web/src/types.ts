@@ -35,6 +35,7 @@ export interface RepoView {
   name: string;
   local_path: string;
   prefix: string;
+  color: string | null;
   ledger_remote: string | null;
   labels: LabelView[];
   sync: SyncStatusView;
@@ -75,6 +76,7 @@ export interface TaskView {
   updated_at: number;
   closed_at: number | null;
   note_count: number;
+  latest_note: Note | null;
 }
 
 export interface Note {

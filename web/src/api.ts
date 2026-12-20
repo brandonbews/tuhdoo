@@ -116,11 +116,18 @@ export const api = {
     });
   },
 
-  setLedgerRemote(repoId: string, ledgerRemote: string | null): Promise<RepoView> {
+  patchRepo(
+    repoId: string,
+    body: { color?: string | null; ledger_remote?: string | null },
+  ): Promise<RepoView> {
     return request(`/api/v1/repos/${encodeURIComponent(repoId)}`, {
       method: "PATCH",
-      body: JSON.stringify({ ledger_remote: ledgerRemote }),
+      body: JSON.stringify(body),
     });
+  },
+
+  setLedgerRemote(repoId: string, ledgerRemote: string | null): Promise<RepoView> {
+    return api.patchRepo(repoId, { ledger_remote: ledgerRemote });
   },
 
   syncRepo(repoId: string): Promise<{ ok: boolean; outcome: string }> {

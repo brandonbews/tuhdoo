@@ -149,6 +149,8 @@ pub struct Meta {
     pub schema_version: u32,
     pub prefix: String,
     pub next_seq: u64,
+    #[serde(default)]
+    pub color: Lww<Option<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, LabelDef>,
 }
@@ -159,8 +161,24 @@ impl Meta {
             schema_version: SCHEMA_VERSION,
             prefix: normalize_prefix(&prefix.into()),
             next_seq: 1,
+            color: Lww::default(),
             labels: BTreeMap::new(),
         }
+    }
+
+    pub fn max_hlc(&self) -> Option<&Hlc> {
+        let Self {
+            schema_version: _,
+            prefix: _,
+            next_seq: _,
+            color,
+            labels,
+        } = self;
+        (!color.ts.is_zero())
+            .then_some(&color.ts)
+            .into_iter()
+            .chain(labels.values().map(LabelDef::max_hlc))
+            .max()
     }
 
     /// Allocate the next display ID and increment `next_seq`.
@@ -571,12 +589,11 @@ impl RepoState {
         }
     }
 
-    /// Highest HLC timestamp across every LWW field in labels, epics, and tasks.
+    /// Highest HLC timestamp across every LWW field in meta, epics, and tasks.
     pub fn max_hlc(&self) -> Option<&Hlc> {
         self.meta
-            .labels
-            .values()
-            .map(LabelDef::max_hlc)
+            .max_hlc()
+            .into_iter()
             .chain(self.epics.values().map(Epic::max_hlc))
             .chain(self.tasks.values().map(Task::max_hlc))
             .max()
