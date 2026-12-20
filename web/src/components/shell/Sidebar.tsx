@@ -118,7 +118,12 @@ export function Sidebar({
   const appearanceLabel =
     appearance.repoTint === "adaptive" && currentRepo?.color ? currentRepo.name : packSpec.name;
 
-  const explicitRepo = "repo" in route && route.kind !== "task" ? route.repo : undefined;
+  const explicitRepo =
+    "repo" in route &&
+    route.kind !== "task" &&
+    !(route.kind === "epic" && "displayId" in route)
+      ? route.repo
+      : undefined;
   const withRepo = <T extends Exclude<NavigableRoute, { kind: "task" }>>(target: T): T =>
     explicitRepo && !target.repo ? { ...target, repo: explicitRepo } : target;
 
@@ -286,13 +291,23 @@ export function Sidebar({
           <div className="nav-list">
             {activeEpics.length > 0 ? (
               activeEpics.map((ep) => {
-                const target = withRepo({ kind: "epic", id: ep.id });
-                const isActive = route.kind === "epic" && route.id === ep.id;
+                const target: NavigableRoute = {
+                  kind: "epic",
+                  repo: ep.repo_id,
+                  displayId: ep.display_id,
+                };
+                const isActive =
+                  route.kind === "epic" &&
+                  ("displayId" in route
+                    ? route.repo === ep.repo_id &&
+                      route.displayId.toLowerCase() === ep.display_id.toLowerCase()
+                    : route.id === ep.id);
                 return (
                   <a
                     key={ep.id}
                     className={`epic-nav-item${isActive ? " active" : ""}`}
                     href={formatRoute(target)}
+                    title={`${ep.display_id} · ${ep.title}`}
                     aria-current={isActive ? "page" : undefined}
                     onClick={handleLink(target)}
                   >

@@ -147,6 +147,7 @@ interface ConfirmPromptState {
 
 interface AppShellProps {
   route: AppRoute;
+  bgHistoryVersion: number;
   store: StoreSnapshot;
   appearance: AppearanceState;
   onUpdateAppearance: (patch: Partial<PersistedAppearance>) => void;
@@ -282,10 +283,19 @@ function routeHeading(route: AppRoute, store: StoreSnapshot): string {
       return "Epics";
     case "epic": {
       const epic =
-        store.activeEpic?.id === route.id
-          ? store.activeEpic
-          : store.epics.find((e) => e.id === route.id);
-      return epic ? epic.title : "Epic";
+        "displayId" in route
+          ? store.activeEpic?.repo_id === route.repo &&
+            store.activeEpic.display_id.toLowerCase() === route.displayId.toLowerCase()
+            ? store.activeEpic
+            : store.epics.find(
+                (e) =>
+                  e.repo_id === route.repo &&
+                  e.display_id.toLowerCase() === route.displayId.toLowerCase(),
+              )
+          : store.activeEpic?.id === route.id
+            ? store.activeEpic
+            : store.epics.find((e) => e.id === route.id);
+      return epic ? epic.title : "displayId" in route ? route.displayId : "Epic";
     }
     case "hold":
       return "On hold";
@@ -306,6 +316,7 @@ function routeQueryBadges(_route: AppRoute): Array<{ key: string; value: string 
 
 export function AppShell({
   route,
+  bgHistoryVersion,
   store,
   appearance,
   onUpdateAppearance,
@@ -446,11 +457,12 @@ export function AppShell({
 
   const backgroundRoute = useMemo<AppRoute>(() => {
     void bgRouteTick;
+    void bgHistoryVersion;
     if (route.kind === "task") {
       return resolveBackgroundFromHistory();
     }
     return route;
-  }, [route, bgRouteTick]);
+  }, [route, bgRouteTick, bgHistoryVersion]);
 
   const mainViewRoute = isFullTask ? route : backgroundRoute;
   const effectiveActiveLayout =
@@ -476,7 +488,11 @@ export function AppShell({
     (mainViewRoute.kind === "inbox" && effectiveInboxLayout === "list");
 
   const explicitRepo =
-    "repo" in mainViewRoute && mainViewRoute.kind !== "task" ? mainViewRoute.repo : undefined;
+    "repo" in mainViewRoute &&
+    mainViewRoute.kind !== "task" &&
+    !(mainViewRoute.kind === "epic" && "displayId" in mainViewRoute)
+      ? mainViewRoute.repo
+      : undefined;
 
   const anyPopoverOpen = Boolean(
     repoSwitcherOpen ||
@@ -496,7 +512,12 @@ export function AppShell({
       confirmPrompt,
   );
 
-  const activeEpicRouteId = mainViewRoute.kind === "epic" ? mainViewRoute.id : "";
+  const activeEpicRouteKey =
+    mainViewRoute.kind === "epic"
+      ? "displayId" in mainViewRoute
+        ? `${mainViewRoute.repo}/${mainViewRoute.displayId}`
+        : mainViewRoute.id
+      : "";
 
   // Clear selection and focus when scope, primary view kind, or active epic changes.
   useEffect(() => {
@@ -504,7 +525,7 @@ export function AppShell({
     selectionAnchorRef.current = null;
     setFocusedTaskId(null);
     setMobileSelectMode(false);
-  }, [store.scope, mainViewRoute.kind, activeEpicRouteId]);
+  }, [store.scope, mainViewRoute.kind, activeEpicRouteKey]);
 
   // Clear visual/active task lists when leaving views that report them.
   useEffect(() => {
@@ -699,7 +720,7 @@ export function AppShell({
       const leavingCurrentEpic =
         mainViewRoute.kind === "epic" &&
         target.kind !== "task" &&
-        (target.kind !== "epic" || target.id !== mainViewRoute.id);
+        (target.kind !== "epic" || formatRoute(target) !== formatRoute(mainViewRoute));
       if (leavingCurrentEpic) {
         const ok = await flushBeforeLeaveEpic();
         if (!ok) return false;
@@ -713,14 +734,31 @@ export function AppShell({
   const handleSelectScopeGuarded = useCallback(
     (nextScope: string) => {
       if (route.kind === "task" && nextScope !== "all" && nextScope !== route.repo) {
-        void flushBeforeLeaveTask().then((ok) => {
+        void (async () => {
+          const taskOk = await flushBeforeLeaveTask();
+          if (!taskOk) return;
+          if (!route.full && mainViewRoute.kind === "epic") {
+            const epicOk = await flushBeforeLeaveEpic();
+            if (!epicOk) return;
+          }
+          onSelectScope(nextScope);
+        })();
+        return;
+      }
+      if (
+        route.kind === "epic" &&
+        "displayId" in route &&
+        nextScope !== "all" &&
+        nextScope !== route.repo
+      ) {
+        void flushBeforeLeaveEpic().then((ok) => {
           if (ok) onSelectScope(nextScope);
         });
         return;
       }
       onSelectScope(nextScope);
     },
-    [route, flushBeforeLeaveTask, onSelectScope],
+    [route, mainViewRoute.kind, flushBeforeLeaveTask, flushBeforeLeaveEpic, onSelectScope],
   );
 
   const closeTaskPane = useCallback(async () => {
@@ -1641,7 +1679,9 @@ export function AppShell({
           ...eligibleEpics.map((ep) => ({
             value: ep.id,
             label: ep.title,
+            keywords: `${ep.display_id} ${ep.title}`,
             icon: <EpicIcon status={ep.status} color={ep.color} size={13} />,
+            meta: <span className="mono">{ep.display_id}</span>,
           })),
         ],
         selectedValues: sameEpic ? [pickerPrimaryTask.epic_id ?? ""] : [],
@@ -2021,6 +2061,7 @@ export function AppShell({
                 onNavigate={(target) => void navigateGuarded(target)}
                 onPatchEpic={onPatchEpic}
                 onAddEpicNote={onAddEpicNote}
+                onPushToast={onPushToast}
                 onPushErrorToast={onPushErrorToast}
               />
             ) : !isFirstRunEmpty && mainViewRoute.kind === "hold" ? (
@@ -2413,6 +2454,11 @@ export function AppShell({
         initialQuery={paletteInitialQuery}
         contextTask={paletteContextTask}
         tasks={store.tasks}
+        epics={
+          store.scope === "all"
+            ? store.epics
+            : store.epics.filter((e) => e.repo_id === store.scope)
+        }
         hasRepos={hasRepos}
         explicitRepo={explicitRepo}
         appearance={appearance}
@@ -2434,7 +2480,11 @@ export function AppShell({
         epics={store.epics}
         labels={store.labels}
         scope={store.scope}
-        defaultEpicId={mainViewRoute.kind === "epic" ? mainViewRoute.id : null}
+        defaultEpicId={
+          mainViewRoute.kind === "epic"
+            ? (store.activeEpic?.id ?? ("id" in mainViewRoute ? mainViewRoute.id : null))
+            : null
+        }
         onCreateTask={onCreateTask}
         onCreateLabel={(repo, name, color) => onUpsertLabel({ repo, name, color })}
         onClose={() => setCaptureOpen(false)}

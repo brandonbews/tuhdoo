@@ -1152,14 +1152,28 @@ fn clock_skew_local_updates_succeed_for_task_and_epic_fields_and_import_v0() {
     let mut state = RepoState::new("SKE");
     let epic1_id = EntityId::from_parts(now.saturating_sub(5_000), 1);
     let epic2_id = EntityId::from_parts(now.saturating_sub(4_000), 2);
-    let mut epic1 = Epic::new(epic1_id, "Skewed Epic", normal_ts.clone());
+    let (epic1_seq, epic1_disp) = state.meta.allocate_epic_seq();
+    let mut epic1 = Epic::new(
+        epic1_id,
+        epic1_seq,
+        epic1_disp,
+        "Skewed Epic",
+        normal_ts.clone(),
+    );
     epic1.priority.set(Some(Priority::Low), skewed_ts.clone());
     epic1.color.set(Some("#10b981".into()), skewed_ts.clone());
     epic1.status.set(EpicStatus::Paused, skewed_ts.clone());
     state.epics.insert(epic1_id, epic1);
+    let (epic2_seq, epic2_disp) = state.meta.allocate_epic_seq();
     state.epics.insert(
         epic2_id,
-        Epic::new(epic2_id, "Target Epic", normal_ts.clone()),
+        Epic::new(
+            epic2_id,
+            epic2_seq,
+            epic2_disp,
+            "Target Epic",
+            normal_ts.clone(),
+        ),
     );
 
     let dep_id = EntityId::from_parts(now.saturating_sub(3_000), 3);
@@ -2184,4 +2198,201 @@ fn task_latest_note_tracks_newest_note_in_list_and_detail() {
     let detail = cache.get_task(Some("repo-1"), "TST-1").unwrap().unwrap();
     assert_eq!(detail.notes, vec![first, second, tie_higher.clone()]);
     assert_eq!(detail.task.latest_note.as_ref(), detail.notes.last());
+}
+
+#[test]
+fn epic_display_ids_crud_lookup_and_legacy_backfill() {
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("epic-demo");
+    init_git_repo(&repo_dir);
+
+    // Seed a legacy refs/tuhdoo/data commit with two epics that have NO seq/display_id
+    let git_repo = GitRepo::discover(&repo_dir).unwrap();
+    let legacy_meta: tuhdoo_core::Meta =
+        serde_json::from_str(r#"{"schema_version":1,"prefix":"EPI","next_seq":1}"#).unwrap();
+    let legacy_e2: Epic = serde_json::from_str(
+        r#"{
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+            "created_at": 2000,
+            "title": { "value": "Legacy Second", "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } },
+            "description": { "value": "Second spec", "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } },
+            "status": { "value": "active", "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } },
+            "priority": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } },
+            "color": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } },
+            "deleted_at": { "value": null, "ts": { "wall_ms": 2000, "logical": 0, "node": "old" } }
+        }"#,
+    )
+    .unwrap();
+    let legacy_e1: Epic = serde_json::from_str(
+        r#"{
+            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAA",
+            "created_at": 1000,
+            "title": { "value": "Legacy First", "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } },
+            "description": { "value": "First spec", "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } },
+            "status": { "value": "active", "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } },
+            "priority": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } },
+            "color": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } },
+            "deleted_at": { "value": null, "ts": { "wall_ms": 1000, "logical": 0, "node": "old" } }
+        }"#,
+    )
+    .unwrap();
+    let mut legacy_state = RepoState {
+        meta: legacy_meta,
+        epics: std::collections::BTreeMap::from([
+            (legacy_e2.id, legacy_e2.clone()),
+            (legacy_e1.id, legacy_e1.clone()),
+        ]),
+        tasks: std::collections::BTreeMap::new(),
+        notes: std::collections::BTreeMap::new(),
+    };
+    git_repo
+        .write_state(&legacy_state, &[], "legacy seed without epic display ids")
+        .unwrap();
+
+    // Open Store -> read-time backfill assigns EPI-E1 / EPI-E2 deterministically before any write
+    let paths = StorePaths::in_dir(&tmp.path().join("store-state"));
+    let store = Store::open_offline(paths).unwrap();
+    let repo_id = store.resolve_repo_id(repo_dir.to_str().unwrap()).unwrap();
+
+    let epics = store.list_epics(Some(&repo_id)).unwrap();
+    assert_eq!(epics.len(), 2);
+    assert_eq!(epics[0].id, legacy_e1.id.to_string());
+    assert_eq!(epics[0].seq, 1);
+    assert_eq!(epics[0].display_id, "EPI-E1");
+    assert_eq!(epics[1].id, legacy_e2.id.to_string());
+    assert_eq!(epics[1].seq, 2);
+    assert_eq!(epics[1].display_id, "EPI-E2");
+
+    // Get epic by ULID, case-insensitive display ID, and title
+    let by_key = store.get_epic(Some(&repo_id), "epi-e1").unwrap().unwrap();
+    assert_eq!(by_key.epic.id, legacy_e1.id.to_string());
+    assert_eq!(by_key.epic.display_id, "EPI-E1");
+    let by_ulid = store
+        .get_epic(Some(&repo_id), &legacy_e2.id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_ulid.epic.display_id, "EPI-E2");
+
+    // Creating a new epic allocates EPI-E3 and persists the backfilled IDs cleanly
+    let created_epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                title: Some("New Epic".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created_epic.seq, 3);
+    assert_eq!(created_epic.display_id, "EPI-E3");
+
+    // Update existing epic via case-insensitive display ID
+    let updated_epic = store
+        .upsert_epic(
+            &repo_id,
+            UpsertEpicInput {
+                id: Some("epi-e3".into()),
+                title: Some("Renamed Epic".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_epic.id, created_epic.id);
+    assert_eq!(updated_epic.display_id, "EPI-E3");
+    assert_eq!(updated_epic.title, "Renamed Epic");
+
+    // Create task linking epic by case-insensitive display ID
+    let t1 = store
+        .create_task(
+            &repo_id,
+            CreateTaskInput {
+                title: "Linked by pretty epic id".into(),
+                epic_id: Some("epi-e1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        t1.task.epic_id.as_deref(),
+        Some(legacy_e1.id.to_string().as_str())
+    );
+    assert_eq!(t1.task.epic_display_id.as_deref(), Some("EPI-E1"));
+    assert_eq!(t1.task.epic_title.as_deref(), Some("Legacy First"));
+
+    // Update task epic_id via case-insensitive display ID
+    let t1_moved = store
+        .update_task(
+            Some(&repo_id),
+            &t1.task.display_id,
+            UpdateTaskInput {
+                epic_id: Some(Some("EPI-E3".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        t1_moved.task.epic_id.as_deref(),
+        Some(created_epic.id.as_str())
+    );
+    assert_eq!(t1_moved.task.epic_display_id.as_deref(), Some("EPI-E3"));
+
+    // Filter tasks by epic_id using both ULID and case-insensitive display ID
+    let by_disp = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            epic_id: Some("epi-e3".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_disp.len(), 1);
+    assert_eq!(by_disp[0].id, t1.task.id);
+    assert_eq!(by_disp[0].epic_display_id.as_deref(), Some("EPI-E3"));
+
+    let by_ulid_filter = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            epic_id: Some(created_epic.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_ulid_filter.len(), 1);
+    assert_eq!(by_ulid_filter[0].id, t1.task.id);
+
+    // Full-text search matches tasks by epic display ID
+    let by_fts = store
+        .list_tasks(&TaskFilter {
+            repo_id: Some(repo_id.clone()),
+            query: Some("EPI-E3".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_fts.len(), 1);
+    assert_eq!(by_fts[0].id, t1.task.id);
+
+    // Add note to epic using pretty display ID (both with and without explicit repo)
+    let note1 = store
+        .add_note(Some(&repo_id), "epi-e3", "you", false, "Note via pretty id")
+        .unwrap();
+    assert_eq!(note1.entity_id.to_string(), created_epic.id);
+
+    let note2 = store
+        .add_note(None, "EPI-E3", "claude", true, "Note without explicit repo")
+        .unwrap();
+    assert_eq!(note2.entity_id.to_string(), created_epic.id);
+
+    let detail = store.get_epic(Some(&repo_id), "EPI-E3").unwrap().unwrap();
+    assert_eq!(detail.notes.len(), 2);
+    assert_eq!(detail.tasks.len(), 1);
+    assert_eq!(detail.tasks[0].epic_display_id.as_deref(), Some("EPI-E3"));
+
+    // Verify persisted Git state now holds next_epic_seq == 4 and backfilled legacy epic IDs
+    let (_, persisted) = git_repo.read_local_state().unwrap().unwrap();
+    assert_eq!(persisted.meta.next_epic_seq, 4);
+    assert_eq!(persisted.epics[&legacy_e1.id].display_id.value, "EPI-E1");
+    assert_eq!(persisted.epics[&legacy_e2.id].display_id.value, "EPI-E2");
+    let _ = legacy_state.backfill_missing_epic_ids();
+    assert_eq!(
+        legacy_state.epics[&legacy_e1.id].display_id.value,
+        persisted.epics[&legacy_e1.id].display_id.value
+    );
 }

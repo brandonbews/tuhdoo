@@ -139,7 +139,7 @@ export function EpicsView({
     return scopedEpics.filter((ep) => {
       if (statusFilter !== "all" && ep.status !== statusFilter) return false;
       if (activeQuery) {
-        const hay = `${ep.title} ${ep.description}`.toLowerCase();
+        const hay = `${ep.display_id} ${ep.title} ${ep.description}`.toLowerCase();
         if (!hay.includes(activeQuery)) return false;
       }
       return true;
@@ -153,7 +153,7 @@ export function EpicsView({
   const handleOpenEpic = (ep: EpicView) => (e: MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
-      onNavigate(route.repo ? { kind: "epic", id: ep.id, repo: route.repo } : { kind: "epic", id: ep.id });
+      onNavigate({ kind: "epic", repo: ep.repo_id, displayId: ep.display_id });
     }
   };
 
@@ -282,15 +282,17 @@ export function EpicsView({
               const pct = ep.total_count > 0 ? Math.round((ep.done_count / ep.total_count) * 100) : 0;
               const repo = store.repos.find((r) => r.id === ep.repo_id) ?? null;
               const claimedTasks = getEpicActiveAgents(ep.id, store.tasks);
-              const href = formatRoute(
-                route.repo ? { kind: "epic", id: ep.id, repo: route.repo } : { kind: "epic", id: ep.id },
-              );
+              const href = formatRoute({
+                kind: "epic",
+                repo: ep.repo_id,
+                displayId: ep.display_id,
+              });
               return (
                 <a
                   key={ep.id}
                   className="epic-card"
                   href={href}
-                  aria-label={`${ep.title}, ${EPIC_STATUS_LABELS[ep.status]}, ${ep.done_count} of ${ep.total_count} done`}
+                  aria-label={`${ep.display_id} ${ep.title}, ${EPIC_STATUS_LABELS[ep.status]}, ${ep.done_count} of ${ep.total_count} done`}
                   onClick={handleOpenEpic(ep)}
                 >
                   <div
@@ -305,6 +307,7 @@ export function EpicsView({
                       color={ep.color}
                       size={18}
                     />
+                    <span className="mono epic-card-id">{ep.display_id}</span>
                     <span
                       className={`epic-status-badge${ep.status === "active" ? " active" : ""}`}
                     >

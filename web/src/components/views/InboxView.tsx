@@ -456,6 +456,13 @@ export function InboxView({
                       data-prop-anchor="epic"
                       aria-haspopup="listbox"
                       aria-keyshortcuts="E"
+                      title={
+                        currentTask.epic_title
+                          ? currentTask.epic_display_id
+                            ? `${currentTask.epic_display_id} · ${currentTask.epic_title}`
+                            : currentTask.epic_title
+                          : undefined
+                      }
                       onClick={(e) => onOpenPicker(currentTask, "epic", e.currentTarget)}
                     >
                       {currentTask.epic_color && (

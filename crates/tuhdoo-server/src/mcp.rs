@@ -865,7 +865,7 @@ fn tool_definitions() -> Value {
                             { "type": "array", "items": { "type": "string", "enum": status_enum } }
                         ]
                     },
-                    "epic_id": { "type": "string" },
+                    "epic_id": { "type": "string", "description": "Filter by epic ULID or epic display ID (e.g. TUH-E1)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "label": {
                         "description": "Only return tasks carrying this label (string, comma-separated, or array).",
@@ -881,7 +881,7 @@ fn tool_definitions() -> Value {
                             { "type": "array", "items": { "type": "string" } }
                         ]
                     },
-                    "query": { "type": "string", "description": "Full-text search across title, description, display ID, labels, and notes." },
+                    "query": { "type": "string", "description": "Full-text search across title, description, display ID, epic display ID, labels, and notes." },
                     "active_only": { "type": "boolean" }
                 }
             }
@@ -912,7 +912,7 @@ fn tool_definitions() -> Value {
                     "description": { "type": "string" },
                     "status": { "type": "string", "enum": status_enum },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
-                    "epic_id": { "type": "string" },
+                    "epic_id": { "type": "string", "description": "Epic ULID or epic display ID (e.g. TUH-E1)." },
                     "blocked_reason": { "type": "string" },
                     "blocked_by": {
                         "type": "array",
@@ -941,7 +941,7 @@ fn tool_definitions() -> Value {
                     "description": { "type": "string" },
                     "status": { "type": "string", "enum": status_enum },
                     "priority": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
-                    "epic_id": { "type": ["string", "null"] },
+                    "epic_id": { "type": ["string", "null"], "description": "Epic ULID, epic display ID (e.g. TUH-E1), or null to clear." },
                     "blocked_reason": { "type": ["string", "null"] },
                     "blocked_by": { "type": "array", "items": { "type": "string" } },
                     "labels": {
@@ -964,7 +964,7 @@ fn tool_definitions() -> Value {
                 "required": ["id", "body"],
                 "properties": {
                     "repo": { "type": "string" },
-                    "id": { "type": "string", "description": "Task display ID, task ULID, or epic ULID." },
+                    "id": { "type": "string", "description": "Task display ID (e.g. TUH-14), task ULID, epic display ID (e.g. TUH-E1), or epic ULID." },
                     "body": { "type": "string" },
                     "actor": { "type": "string", "description": "Actor name (defaults to 'agent')." },
                     "is_agent": { "type": "boolean" }
@@ -984,26 +984,26 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_epic",
-            "description": "Fetch full details for an epic (by ULID or title) including its Markdown spec/description, chronological decision notes, and child tasks.",
+            "description": "Fetch full details for an epic (by ULID, display ID like TUH-E1, or title) including its Markdown spec/description, chronological decision notes, and child tasks.",
             "annotations": read_only,
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "repo": { "type": "string" },
-                    "id": { "type": "string", "description": "Epic ULID or title." }
+                    "id": { "type": "string", "description": "Epic ULID, epic display ID (e.g. TUH-E1), or title." }
                 }
             }
         },
         {
             "name": "upsert_epic",
-            "description": "Create a new epic (omit id) or update an existing epic (pass id). Use description to hold the living Markdown spec/plan.",
+            "description": "Create a new epic (omit id) or update an existing epic (pass ULID or epic display ID like TUH-E1). Use description to hold the living Markdown spec/plan.",
             "annotations": local_write,
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": { "type": "string" },
-                    "id": { "type": "string" },
+                    "id": { "type": "string", "description": "Existing epic ULID or epic display ID (e.g. TUH-E1) when updating." },
                     "title": { "type": "string" },
                     "description": { "type": "string" },
                     "status": { "type": "string", "enum": ["planned", "active", "paused", "completed"] },

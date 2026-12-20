@@ -199,7 +199,9 @@ export function FilterBarControls({
           ...epics.map((ep) => ({
             value: ep.id,
             label: ep.title,
+            keywords: `${ep.display_id} ${ep.title}`,
             icon: <EpicIcon status={ep.status} color={ep.color} size={13} />,
+            meta: <span className="mono">{ep.display_id}</span>,
           })),
         ],
       };

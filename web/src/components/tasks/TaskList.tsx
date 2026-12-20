@@ -83,6 +83,9 @@ export function TaskList({
                     aria-hidden="true"
                   />
                 )}
+                {group.epicDisplayId && (
+                  <span className="mono group-epic-id">{group.epicDisplayId}</span>
+                )}
                 <span>{group.label}</span>
                 <span className="cnt">{group.items.length}</span>
               </button>

@@ -38,10 +38,27 @@ export interface EpicsRoute {
   q?: string;
 }
 
-export interface EpicDetailRoute {
-  kind: "epic";
+export type EpicDetailRoute =
+  | {
+      kind: "epic";
+      repo: string;
+      displayId: string;
+    }
+  | {
+      kind: "epic";
+      id: string;
+      repo?: string;
+    };
+
+export function epicRouteFor(epic: {
+  repo_id: string;
   id: string;
-  repo?: string;
+  display_id?: string | null;
+}): EpicDetailRoute {
+  if (epic.display_id) {
+    return { kind: "epic", repo: epic.repo_id, displayId: epic.display_id };
+  }
+  return { kind: "epic", id: epic.id, repo: epic.repo_id };
 }
 
 export interface HoldRoute {
@@ -256,6 +273,10 @@ export function parseRoute(url: string, basePath: string = BASE_PATH): AppRoute 
     return route;
   }
 
+  if (head === "epics" && segments.length === 3 && second && third) {
+    return { kind: "epic", repo: second, displayId: third };
+  }
+
   if (head === "hold" && segments.length === 1) {
     const route: HoldRoute = { kind: "hold" };
     if (repo) route.repo = repo;
@@ -330,8 +351,14 @@ export function formatRoute(route: NavigableRoute, basePath: string = BASE_PATH)
       if (route.q?.trim()) query.push(["q", route.q.trim()]);
       break;
     case "epic":
-      path = `/epics/${assertDotlessSegment(route.id, "epic.id")}`;
-      if (route.repo) query.push(["repo", route.repo]);
+      if ("displayId" in route) {
+        const repoSeg = assertDotlessSegment(route.repo, "epic.repo");
+        const idSeg = assertDotlessSegment(route.displayId, "epic.displayId");
+        path = `/epics/${repoSeg}/${idSeg}`;
+      } else {
+        path = `/epics/${assertDotlessSegment(route.id, "epic.id")}`;
+        if (route.repo) query.push(["repo", route.repo]);
+      }
       break;
     case "hold":
       path = "/hold";

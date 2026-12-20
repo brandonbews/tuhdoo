@@ -42,6 +42,7 @@ function makeTask(overrides: Partial<TaskView> = {}): TaskView {
     status: "ready",
     priority: 2,
     epic_id: null,
+    epic_display_id: null,
     epic_title: null,
     epic_color: null,
     blocked_reason: null,
@@ -142,9 +143,9 @@ describe("filterActiveTasks", () => {
 describe("sortTasks and groupTasks", () => {
   const tasks: TaskView[] = [
     makeTask({ id: "a", priority: null, updated_at: 9_000, created_at: 100, status: "ready" }),
-    makeTask({ id: "b", priority: 1, updated_at: 3_000, created_at: 500, status: "in_progress", epic_id: "e1", epic_title: "Alpha" }),
-    makeTask({ id: "c", priority: 1, updated_at: 7_000, created_at: 200, status: "blocked", epic_id: "e2", epic_title: "Beta" }),
-    makeTask({ id: "d", priority: 0, updated_at: 1_000, created_at: 400, status: "ready", epic_id: "e1", epic_title: "Alpha" }),
+    makeTask({ id: "b", priority: 1, updated_at: 3_000, created_at: 500, status: "in_progress", epic_id: "e1", epic_display_id: "SEE-E1", epic_title: "Alpha" }),
+    makeTask({ id: "c", priority: 1, updated_at: 7_000, created_at: 200, status: "blocked", epic_id: "e2", epic_display_id: "SEE-E2", epic_title: "Beta" }),
+    makeTask({ id: "d", priority: 0, updated_at: 1_000, created_at: 400, status: "ready", epic_id: "e1", epic_display_id: "SEE-E1", epic_title: "Alpha" }),
   ];
 
   it("sorts by priority (null last) then updated_at desc by default", () => {
@@ -165,7 +166,11 @@ describe("sortTasks and groupTasks", () => {
       "High",
       "No priority",
     ]);
-    expect(groupTasks(sorted, "epic").map((g) => g.label)).toEqual(["Alpha", "Beta", "No epic"]);
+    expect(groupTasks(sorted, "epic").map((g) => [g.epicDisplayId, g.label])).toEqual([
+      ["SEE-E1", "Alpha"],
+      ["SEE-E2", "Beta"],
+      [null, "No epic"],
+    ]);
     expect(groupTasks(sorted, "none")).toHaveLength(1);
   });
 });

@@ -289,7 +289,7 @@ cat "$PROOF_DIR/03-sse.log"
 **What a user sees:** Visiting the daemon URL serves the React Web App directly from the single binary (no Node runtime), falls back unknown client routes to `index.html`, returns JSON `404` for unknown `/api/*` paths, rejects non-local `Host` / mismatched `Origin` headers with `403` when unauthenticated, and enforces Bearer auth (`401` vs `200`) when configured.
 
 **Ways a user reaches it:**
-- `tuhdoo open` or browser at `http://127.0.0.1:<port>` (routes: `/`, `/now`, `/inbox`, `/active`, `/epics`, `/epics/:id`, `/hold`, `/done`, `/settings`, `/t/:repo/:displayId`, `/t/:repo/:displayId/full`)
+- `tuhdoo open` or browser at `http://127.0.0.1:<port>` (routes: `/`, `/now`, `/inbox`, `/active`, `/epics`, `/epics/:repo/:displayId`, `/hold`, `/done`, `/settings`, `/t/:repo/:displayId`, `/t/:repo/:displayId/full`)
 - Hosted/authenticated mode: `TUHDOO_AUTH_TOKEN=<secret> tuhdoo serve --hosted`
 
 **How to drive it:**

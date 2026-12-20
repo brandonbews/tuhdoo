@@ -150,6 +150,8 @@ pub struct Meta {
     pub prefix: String,
     pub next_seq: u64,
     #[serde(default)]
+    pub next_epic_seq: u64,
+    #[serde(default)]
     pub color: Lww<Option<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, LabelDef>,
@@ -161,6 +163,7 @@ impl Meta {
             schema_version: SCHEMA_VERSION,
             prefix: normalize_prefix(&prefix.into()),
             next_seq: 1,
+            next_epic_seq: 1,
             color: Lww::default(),
             labels: BTreeMap::new(),
         }
@@ -171,6 +174,7 @@ impl Meta {
             schema_version: _,
             prefix: _,
             next_seq: _,
+            next_epic_seq: _,
             color,
             labels,
         } = self;
@@ -181,11 +185,19 @@ impl Meta {
             .max()
     }
 
-    /// Allocate the next display ID and increment `next_seq`.
+    /// Allocate the next task display ID and increment `next_seq`.
     pub fn allocate_seq(&mut self) -> (u64, String) {
         let seq = self.next_seq.max(1);
         self.next_seq = seq + 1;
         let display_id = format_display_id(&self.prefix, seq);
+        (seq, display_id)
+    }
+
+    /// Allocate the next epic display ID and increment `next_epic_seq`.
+    pub fn allocate_epic_seq(&mut self) -> (u64, String) {
+        let seq = self.next_epic_seq.max(1);
+        self.next_epic_seq = seq + 1;
+        let display_id = format_epic_display_id(&self.prefix, seq);
         (seq, display_id)
     }
 
@@ -242,9 +254,14 @@ pub fn normalize_prefix(raw: &str) -> String {
     }
 }
 
-/// Format a human-readable display ID like `TUH-14`.
+/// Format a human-readable task display ID like `TUH-14`.
 pub fn format_display_id(prefix: &str, seq: u64) -> String {
     format!("{prefix}-{seq}")
+}
+
+/// Format a human-readable epic display ID like `TUH-E1`.
+pub fn format_epic_display_id(prefix: &str, seq: u64) -> String {
+    format!("{prefix}-E{seq}")
 }
 
 /// Derive a default 3-letter prefix from a repository name (e.g. `"tuhdoo"` -> `"TUH"`).
@@ -343,6 +360,10 @@ pub struct ActiveAgent {
 pub struct Epic {
     pub id: EntityId,
     pub created_at: u64,
+    #[serde(default)]
+    pub seq: Lww<u64>,
+    #[serde(default)]
+    pub display_id: Lww<String>,
     pub title: Lww<String>,
     pub description: Lww<String>,
     pub status: Lww<EpicStatus>,
@@ -352,11 +373,19 @@ pub struct Epic {
 }
 
 impl Epic {
-    pub fn new(id: EntityId, title: impl Into<String>, ts: Hlc) -> Self {
+    pub fn new(
+        id: EntityId,
+        seq: u64,
+        display_id: impl Into<String>,
+        title: impl Into<String>,
+        ts: Hlc,
+    ) -> Self {
         let created_at = ts.wall_ms;
         Self {
             id,
             created_at,
+            seq: Lww::new(seq, ts.clone()),
+            display_id: Lww::new(display_id.into(), ts.clone()),
             title: Lww::new(title.into(), ts.clone()),
             description: Lww::new(String::new(), ts.clone()),
             status: Lww::new(EpicStatus::Active, ts.clone()),
@@ -366,9 +395,15 @@ impl Epic {
         }
     }
 
+    pub fn has_display_id(&self) -> bool {
+        self.seq.value > 0 && !self.display_id.value.is_empty()
+    }
+
     pub fn updated_at(&self) -> u64 {
         [
             self.created_at,
+            self.seq.ts.wall_ms,
+            self.display_id.ts.wall_ms,
             self.title.ts.wall_ms,
             self.description.ts.wall_ms,
             self.status.ts.wall_ms,
@@ -389,6 +424,8 @@ impl Epic {
         let Self {
             id: _,
             created_at: _,
+            seq,
+            display_id,
             title,
             description,
             status,
@@ -397,6 +434,8 @@ impl Epic {
             deleted_at,
         } = self;
         [
+            &seq.ts,
+            &display_id.ts,
             &title.ts,
             &description.ts,
             &status.ts,
@@ -615,5 +654,46 @@ impl RepoState {
         self.tasks
             .values()
             .find(|t| t.display_id.value.eq_ignore_ascii_case(needle))
+    }
+
+    /// Find an epic by either its ULID or its display ID (case-insensitive).
+    pub fn find_epic(&self, id_or_key: &str) -> Option<&Epic> {
+        let needle = id_or_key.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        if let Ok(ulid) = EntityId::from_str(needle)
+            && let Some(e) = self.epics.get(&ulid)
+        {
+            return Some(e);
+        }
+        self.epics.values().find(|e| {
+            !e.display_id.value.is_empty() && e.display_id.value.eq_ignore_ascii_case(needle)
+        })
+    }
+
+    /// Deterministically backfill `seq` and `display_id` on any untouched legacy epics
+    /// and advance `meta.next_epic_seq` past the highest assigned sequence number.
+    pub fn backfill_missing_epic_ids(&mut self) -> bool {
+        crate::merge::backfill_missing_epic_ids(&mut self.meta, &mut self.epics)
+    }
+
+    /// Compute the effective `(seq, display_id)` for every epic in this state without
+    /// mutating it, applying deterministic backfill to untouched legacy epics.
+    pub fn resolved_epic_display_ids(&self) -> BTreeMap<EntityId, (u64, String)> {
+        if self.epics.values().all(Epic::has_display_id) {
+            return self
+                .epics
+                .iter()
+                .map(|(&id, e)| (id, (e.seq.value, e.display_id.value.clone())))
+                .collect();
+        }
+        let mut meta = self.meta.clone();
+        let mut epics = self.epics.clone();
+        crate::merge::backfill_missing_epic_ids(&mut meta, &mut epics);
+        epics
+            .into_iter()
+            .map(|(id, e)| (id, (e.seq.value, e.display_id.value)))
+            .collect()
     }
 }

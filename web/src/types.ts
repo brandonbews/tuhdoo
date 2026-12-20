@@ -44,6 +44,8 @@ export interface RepoView {
 export interface EpicView {
   repo_id: string;
   id: string;
+  seq: number;
+  display_id: string;
   title: string;
   description: string;
   status: EpicStatus;
@@ -66,6 +68,7 @@ export interface TaskView {
   status: TaskStatus;
   priority: Priority | null;
   epic_id: string | null;
+  epic_display_id: string | null;
   epic_title: string | null;
   epic_color: string | null;
   blocked_reason: string | null;

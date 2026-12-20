@@ -39,6 +39,10 @@ export interface ActiveTaskTarget {
   displayId: string;
 }
 
+export type ActiveEpicTarget =
+  | { repo: string; displayId: string }
+  | { id: string; repo?: string };
+
 export interface ToastItem {
   id: number;
   message: string;
@@ -114,6 +118,7 @@ type Listener = () => void;
 export interface StoreCallbacks {
   onDisplayIdChanged?: (repoId: string, newDisplayId: string) => void;
   onActiveTaskRemoved?: () => void;
+  onEpicRouteCanonicalized?: (repoId: string, displayId: string) => void;
 }
 
 function cloneTask(task: TaskView): TaskView {
@@ -140,6 +145,7 @@ function applyOptimisticPatch(
   if (patch.epic_id !== undefined) {
     next.epic_id = patch.epic_id;
     const ep = patch.epic_id ? epics.find((e) => e.id === patch.epic_id) ?? null : null;
+    next.epic_display_id = ep ? ep.display_id : null;
     next.epic_title = ep ? ep.title : null;
     next.epic_color = ep ? ep.color : null;
   }
@@ -243,7 +249,8 @@ export class TuhdooStore {
 
   private epicAbort: AbortController | null = null;
   private epicSeq = 0;
-  private activeEpicId: string | null = null;
+  private activeEpicTarget: ActiveEpicTarget | null = null;
+  private activeEpicUlid: { id: string; repoId: string } | null = null;
 
   private toastSeq = 0;
   private pendingWrites = 0;
@@ -581,17 +588,26 @@ export class TuhdooStore {
       }
     }
 
-    const epicId = this.activeEpicId;
-    if (epicId) {
+    const epicRef = this.activeEpicUlid;
+    if (epicRef) {
       try {
-        const freshEpic = await api.getEpic(epicId, undefined, signal);
+        const freshEpic = await api.getEpic(epicRef.id, epicRef.repoId, signal);
         if (seq !== this.refreshSeq || signal.aborted) return;
-        if (this.activeEpicId === epicId) {
+        if (this.activeEpicUlid?.id === epicRef.id) {
+          const prevDisplayId =
+            this.activeEpicTarget && "displayId" in this.activeEpicTarget
+              ? this.activeEpicTarget.displayId
+              : null;
+          this.activeEpicTarget = { repo: freshEpic.repo_id, displayId: freshEpic.display_id };
           this.emit({ activeEpic: freshEpic, activeEpicNotFound: false });
+          if (prevDisplayId && prevDisplayId !== freshEpic.display_id) {
+            this.callbacks.onEpicRouteCanonicalized?.(freshEpic.repo_id, freshEpic.display_id);
+          }
         }
       } catch (err) {
         if (isAbortError(err) || seq !== this.refreshSeq) return;
-        if (err instanceof ApiError && err.status === 404 && this.activeEpicId === epicId) {
+        if (err instanceof ApiError && err.status === 404 && this.activeEpicUlid?.id === epicRef.id) {
+          this.activeEpicUlid = null;
           this.emit({ activeEpic: null, activeEpicNotFound: true });
         }
       }
@@ -881,19 +897,28 @@ export class TuhdooStore {
     epic_id?: string | null;
     labels?: string[];
   }): Promise<TaskDetail> {
-    const created = await api.createTask(body);
-    const inScope = this.snapshot.scope === "all" || this.snapshot.scope === created.repo_id;
-    if (inScope) {
-      const view = toTaskView(created);
-      const exists = this.snapshot.tasks.some((t) => t.id === view.id);
-      const nextTasks = exists
-        ? this.snapshot.tasks.map((t) => (t.id === view.id ? view : t))
-        : [view, ...this.snapshot.tasks];
-      this.emit({ tasks: nextTasks });
+    this.pauseInFlightRefreshForWrite();
+    this.pendingWrites++;
+    try {
+      const created = await api.createTask(body);
+      const inScope = this.snapshot.scope === "all" || this.snapshot.scope === created.repo_id;
+      if (inScope) {
+        const view = toTaskView(created);
+        const exists = this.snapshot.tasks.some((t) => t.id === view.id);
+        const nextTasks = exists
+          ? this.snapshot.tasks.map((t) => (t.id === view.id ? view : t))
+          : [view, ...this.snapshot.tasks];
+        this.emit({ tasks: nextTasks });
+      }
+      this.pushToast({ message: `Created ${created.display_id} in Inbox` });
+      return created;
+    } finally {
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      if (this.pendingWrites === 0) {
+        this.deferredRefresh = mergeRefreshLevel(this.deferredRefresh, "lists");
+        this.flushDeferredRefresh();
+      }
     }
-    this.pushToast({ message: `Created ${created.display_id} in Inbox` });
-    this.scheduleRefresh("lists");
-    return created;
   }
 
   async upsertLabel(body: { repo: string; name: string; color?: string }): Promise<LabelView> {
@@ -958,7 +983,7 @@ export class TuhdooStore {
       ? this.snapshot.epics.map((e) => (e.id === created.id ? created : e))
       : [created, ...this.snapshot.epics];
     this.emit({ epics: nextEpics });
-    this.pushToast({ message: `Created epic “${created.title}”` });
+    this.pushToast({ message: `Created ${created.display_id} — ${created.title}` });
     this.scheduleRefresh("lists");
     return created;
   }
@@ -1036,6 +1061,7 @@ export class TuhdooStore {
             notes: curActive.notes,
             tasks: curActive.tasks.map((t) => ({
               ...t,
+              epic_display_id: updated.display_id,
               epic_title: updated.title,
               epic_color: updated.color,
             })),
@@ -1043,7 +1069,12 @@ export class TuhdooStore {
         : curActive;
     const nextTasks = this.snapshot.tasks.map((t) =>
       t.epic_id === updated.id
-        ? { ...t, epic_title: updated.title, epic_color: updated.color }
+        ? {
+            ...t,
+            epic_display_id: updated.display_id,
+            epic_title: updated.title,
+            epic_color: updated.color,
+          }
         : t,
     );
     this.emit({
@@ -1211,24 +1242,42 @@ export class TuhdooStore {
       });
   }
 
-  setActiveEpicId(epicId: string | null): void {
-    if (epicId === this.activeEpicId && (this.snapshot.activeEpic !== null || this.snapshot.activeEpicNotFound)) {
+  setActiveEpicTarget(target: ActiveEpicTarget | null): void {
+    const same =
+      target === null
+        ? this.activeEpicTarget === null
+        : this.activeEpicTarget !== null &&
+          ("displayId" in target && "displayId" in this.activeEpicTarget
+            ? target.repo === this.activeEpicTarget.repo &&
+              target.displayId === this.activeEpicTarget.displayId
+            : "id" in target &&
+              "id" in this.activeEpicTarget &&
+              target.id === this.activeEpicTarget.id &&
+              target.repo === this.activeEpicTarget.repo);
+    if (same && (this.snapshot.activeEpic !== null || this.snapshot.activeEpicNotFound)) {
       return;
     }
 
     this.epicAbort?.abort();
     this.epicAbort = null;
     this.epicSeq += 1;
-    this.activeEpicId = epicId;
+    this.activeEpicTarget = target;
+    this.activeEpicUlid = null;
 
-    if (!epicId) {
+    if (!target) {
       if (this.snapshot.activeEpic !== null || this.snapshot.activeEpicNotFound) {
         this.emit({ activeEpic: null, activeEpicNotFound: false });
       }
       return;
     }
 
-    if (this.snapshot.activeEpic?.id !== epicId || this.snapshot.activeEpicNotFound) {
+    const matchesCurrent =
+      this.snapshot.activeEpic !== null &&
+      ("displayId" in target
+        ? this.snapshot.activeEpic.repo_id === target.repo &&
+          this.snapshot.activeEpic.display_id.toLowerCase() === target.displayId.toLowerCase()
+        : this.snapshot.activeEpic.id === target.id);
+    if (!matchesCurrent && (this.snapshot.activeEpic !== null || this.snapshot.activeEpicNotFound)) {
       this.emit({ activeEpic: null, activeEpicNotFound: false });
     }
 
@@ -1237,12 +1286,23 @@ export class TuhdooStore {
     const controller = new AbortController();
     this.epicAbort = controller;
     const seq = this.epicSeq;
+    const lookupKey = "displayId" in target ? target.displayId : target.id;
+    const lookupRepo = target.repo;
 
     void api
-      .getEpic(epicId, undefined, controller.signal)
+      .getEpic(lookupKey, lookupRepo, controller.signal)
       .then((detail) => {
         if (seq !== this.epicSeq || controller.signal.aborted) return;
+        this.activeEpicUlid = { id: detail.id, repoId: detail.repo_id };
+        const needsCanonicalize =
+          !("displayId" in target) ||
+          target.repo !== detail.repo_id ||
+          target.displayId !== detail.display_id;
+        this.activeEpicTarget = { repo: detail.repo_id, displayId: detail.display_id };
         this.emit({ activeEpic: detail, activeEpicNotFound: false });
+        if (needsCanonicalize) {
+          this.callbacks.onEpicRouteCanonicalized?.(detail.repo_id, detail.display_id);
+        }
       })
       .catch((err) => {
         if (isAbortError(err) || seq !== this.epicSeq) return;
@@ -1289,10 +1349,10 @@ export class TuhdooStore {
       this.activeTaskTarget = null;
       this.setActiveTaskTarget(target);
     }
-    if (this.activeEpicId) {
-      const epicId = this.activeEpicId;
-      this.activeEpicId = null;
-      this.setActiveEpicId(epicId);
+    if (this.activeEpicTarget) {
+      const target = this.activeEpicTarget;
+      this.activeEpicTarget = null;
+      this.setActiveEpicTarget(target);
     }
   }
 

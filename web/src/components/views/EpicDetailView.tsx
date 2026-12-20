@@ -42,7 +42,9 @@ import { Avatar } from "../primitives/Avatar";
 import { Button } from "../primitives/Button";
 import { EmptyState } from "../primitives/EmptyState";
 import {
+  CheckIcon,
   ChevronIcon,
+  CopyIcon,
   EpicIcon,
   PlusIcon,
   PriorityIcon,
@@ -96,6 +98,7 @@ export interface EpicDetailViewProps {
     epicId: string,
     body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
   ) => Promise<unknown>;
+  onPushToast: (message: string) => void;
   onPushErrorToast: (message: string, subtext?: string) => void;
 }
 
@@ -137,11 +140,58 @@ export function EpicDetailView({
   onNavigate,
   onPatchEpic,
   onAddEpicNote,
+  onPushToast,
   onPushErrorToast,
 }: EpicDetailViewProps) {
   const epic: EpicDetail | null =
-    store.activeEpic?.id === route.id ? store.activeEpic : null;
+    store.activeEpic &&
+    ("displayId" in route
+      ? store.activeEpic.repo_id === route.repo &&
+        store.activeEpic.display_id.toLowerCase() === route.displayId.toLowerCase()
+      : store.activeEpic.id === route.id)
+      ? store.activeEpic
+      : null;
   const notFound = store.activeEpicNotFound;
+  const routeIdentifier = "displayId" in route ? route.displayId : route.id;
+
+  const [copiedId, setCopiedId] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyEpicId = useCallback(async () => {
+    const idText = epicRef.current?.display_id;
+    if (!idText) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(idText);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = idText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedId(true);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedId(false);
+      }, 1500);
+      onPushToast(`Copied ${idText}`);
+    } catch {
+      onPushErrorToast("Couldn't copy epic ID");
+    }
+  }, [onPushToast, onPushErrorToast]);
 
   const [titleField, setTitleField] = useState<EditableFieldState>(() =>
     createEditableField(epic?.title ?? ""),
@@ -186,6 +236,11 @@ export function EpicDetailView({
     if (loadedEpicIdRef.current !== epic.id) {
       loadedEpicIdRef.current = epic.id;
       carriedInFlightRef.current.clear();
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopiedId(false);
       setTitleField(createEditableField(epic.title));
       setDescField(createEditableField(epic.description));
       setTitleError(null);
@@ -556,9 +611,8 @@ export function EpicDetailView({
     [],
   );
 
-  const epicsBackRoute: NavigableRoute = route.repo
-    ? { kind: "epics", repo: route.repo }
-    : { kind: "epics" };
+  const epicsBackRoute: NavigableRoute =
+    !("displayId" in route) && route.repo ? { kind: "epics", repo: route.repo } : { kind: "epics" };
   const epicsBackHref = formatRoute(epicsBackRoute);
 
   const handleBackClick = (e: MouseEvent<HTMLAnchorElement>) => {
@@ -595,8 +649,8 @@ export function EpicDetailView({
             title="Epic not found"
             description={
               <>
-                No epic matches <span className="mono">{route.id}</span>. It may have moved or no
-                longer exists.
+                No epic matches <span className="mono">{routeIdentifier}</span>. It may have moved
+                or no longer exists.
               </>
             }
             action={
@@ -666,10 +720,30 @@ export function EpicDetailView({
             </button>
           </Tooltip>
 
-          <a className="btn btn-sm btn-ghost" href={epicsBackHref} onClick={handleBackClick}>
+          <a
+            className="btn btn-sm btn-ghost epic-back-btn"
+            href={epicsBackHref}
+            aria-label="Back to Epics"
+            onClick={handleBackClick}
+          >
             <ChevronIcon dir="left" size={12} />
-            <span>Epics</span>
+            <span className="epic-back-label">Epics</span>
           </a>
+          <span className="vh-sep epic-back-sep" aria-hidden="true">
+            /
+          </span>
+
+          <Tooltip label={copiedId ? "Copied!" : `Copy ${epic.display_id}`} placement="bottom">
+            <button
+              type="button"
+              className="epic-id-copy-btn mono"
+              aria-label={`Copy epic ID ${epic.display_id}`}
+              onClick={() => void handleCopyEpicId()}
+            >
+              <span>{epic.display_id}</span>
+              {copiedId ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+          </Tooltip>
           <span className="vh-sep" aria-hidden="true">
             /
           </span>

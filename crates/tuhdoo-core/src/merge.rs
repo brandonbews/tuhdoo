@@ -3,7 +3,8 @@
 use crate::SCHEMA_VERSION;
 use crate::hlc::{Hlc, Lww};
 use crate::model::{
-    EntityId, Epic, LabelDef, Meta, Note, RepoState, Task, format_display_id, normalize_labels,
+    EntityId, Epic, LabelDef, Meta, Note, RepoState, Task, format_display_id,
+    format_epic_display_id, normalize_labels,
 };
 use std::collections::BTreeMap;
 
@@ -38,6 +39,7 @@ pub fn merge_meta(a: &Meta, b: &Meta) -> Meta {
         schema_version: a.schema_version.max(b.schema_version).max(SCHEMA_VERSION),
         prefix,
         next_seq: a.next_seq.max(b.next_seq).max(1),
+        next_epic_seq: a.next_epic_seq.max(b.next_epic_seq).max(1),
         color: a.color.merge(&b.color),
         labels,
     }
@@ -58,9 +60,12 @@ pub fn merge_epic(base: Option<&Epic>, a: &Epic, b: &Epic, conflict_notes: &mut 
     ) {
         conflict_notes.push(note);
     }
+    let (seq, display_id) = merge_display_id_pair(&a.seq, &a.display_id, &b.seq, &b.display_id);
     Epic {
         id: a.id,
         created_at: a.created_at.min(b.created_at),
+        seq,
+        display_id,
         title: a.title.merge(&b.title),
         description: a.description.merge(&b.description),
         status: a.status.merge(&b.status),
@@ -93,11 +98,12 @@ pub fn merge_task(base: Option<&Task>, a: &Task, b: &Task, conflict_notes: &mut 
 
     let labels = canonicalize_labels(&a.labels).merge(&canonicalize_labels(&b.labels));
 
+    let (seq, display_id) = merge_display_id_pair(&a.seq, &a.display_id, &b.seq, &b.display_id);
     Task {
         id: a.id,
         created_at: a.created_at.min(b.created_at),
-        seq: a.seq.merge(&b.seq),
-        display_id: a.display_id.merge(&b.display_id),
+        seq,
+        display_id,
         title: a.title.merge(&b.title),
         description: a.description.merge(&b.description),
         status: a.status.merge(&b.status),
@@ -207,14 +213,40 @@ pub fn merge_states(base: Option<&RepoState>, left: &RepoState, right: &RepoStat
         notes.insert(entity_id, merged);
     }
 
-    // Resolve any sequential display-ID collisions across distinct task ULIDs
+    // Resolve any sequential display-ID collisions across distinct task and epic ULIDs
     resolve_display_id_collisions(&mut meta, &mut tasks);
+    resolve_epic_display_id_collisions(&mut meta, &mut epics);
 
     RepoState {
         meta,
         epics,
         tasks,
         notes,
+    }
+}
+
+fn merge_display_id_pair(
+    a_seq: &Lww<u64>,
+    a_display_id: &Lww<String>,
+    b_seq: &Lww<u64>,
+    b_display_id: &Lww<String>,
+) -> (Lww<u64>, Lww<String>) {
+    let a_key = (
+        &a_seq.ts,
+        a_seq.value,
+        &a_display_id.ts,
+        a_display_id.value.as_str(),
+    );
+    let b_key = (
+        &b_seq.ts,
+        b_seq.value,
+        &b_display_id.ts,
+        b_display_id.value.as_str(),
+    );
+    if a_key >= b_key {
+        (a_seq.clone(), a_display_id.clone())
+    } else {
+        (b_seq.clone(), b_display_id.clone())
     }
 }
 
@@ -275,6 +307,98 @@ fn resolve_display_id_collisions(meta: &mut Meta, tasks: &mut BTreeMap<EntityId,
             if let Some(task) = tasks.get_mut(&id) {
                 task.seq = Lww::new(new_seq, merge_ts.clone());
                 task.display_id = Lww::new(new_display_id, merge_ts.clone());
+            }
+        }
+    }
+}
+
+/// Deterministically backfill missing `seq` / `display_id` values on untouched legacy epics,
+/// ordered by `(created_at, id)` starting from `max(next_epic_seq, max_valid_seq + 1)`.
+pub fn backfill_missing_epic_ids(meta: &mut Meta, epics: &mut BTreeMap<EntityId, Epic>) -> bool {
+    let mut changed = false;
+    let highest_valid = epics
+        .values()
+        .filter(|e| e.has_display_id())
+        .map(|e| e.seq.value.saturating_add(1))
+        .max()
+        .unwrap_or(1);
+    let min_next = meta.next_epic_seq.max(highest_valid).max(1);
+    if meta.next_epic_seq != min_next {
+        meta.next_epic_seq = min_next;
+        changed = true;
+    }
+
+    let mut missing: Vec<EntityId> = epics
+        .iter()
+        .filter(|(_, e)| !e.has_display_id())
+        .map(|(&id, _)| id)
+        .collect();
+    if missing.is_empty() {
+        return changed;
+    }
+    missing.sort_by_key(|id| (epics[id].created_at, *id));
+
+    for id in missing {
+        let new_seq = meta.next_epic_seq;
+        meta.next_epic_seq = new_seq.saturating_add(1);
+        let new_display_id = format_epic_display_id(&meta.prefix, new_seq);
+
+        if let Some(epic) = epics.get_mut(&id) {
+            let max_ts = if epic.seq.ts >= epic.display_id.ts {
+                epic.seq.ts.clone()
+            } else {
+                epic.display_id.ts.clone()
+            };
+            let backfill_ts = Hlc::new(
+                max_ts.wall_ms,
+                max_ts.logical.saturating_add(1),
+                "~backfill",
+            );
+            epic.seq = Lww::new(new_seq, backfill_ts.clone());
+            epic.display_id = Lww::new(new_display_id, backfill_ts);
+            changed = true;
+        }
+    }
+
+    changed
+}
+
+/// Backfill any missing legacy epic display IDs and resolve duplicate `seq` numbers
+/// produced by concurrent offline epic creation.
+fn resolve_epic_display_id_collisions(meta: &mut Meta, epics: &mut BTreeMap<EntityId, Epic>) {
+    backfill_missing_epic_ids(meta, epics);
+
+    let mut by_seq: BTreeMap<u64, Vec<EntityId>> = BTreeMap::new();
+    for (&id, epic) in epics.iter() {
+        by_seq.entry(epic.seq.value).or_default().push(id);
+    }
+
+    for (_seq, mut ids) in by_seq {
+        if ids.len() <= 1 {
+            continue;
+        }
+        ids.sort_by_key(|id| (epics[id].created_at, *id));
+
+        let mut max_ts = Hlc::zero();
+        for id in &ids {
+            let e = &epics[id];
+            if e.seq.ts > max_ts {
+                max_ts = e.seq.ts.clone();
+            }
+            if e.display_id.ts > max_ts {
+                max_ts = e.display_id.ts.clone();
+            }
+        }
+        let merge_ts = Hlc::new(max_ts.wall_ms, max_ts.logical.saturating_add(1), "~merge");
+
+        for id in ids.into_iter().skip(1) {
+            let new_seq = meta.next_epic_seq;
+            meta.next_epic_seq = new_seq.saturating_add(1);
+            let new_display_id = format_epic_display_id(&meta.prefix, new_seq);
+
+            if let Some(epic) = epics.get_mut(&id) {
+                epic.seq = Lww::new(new_seq, merge_ts.clone());
+                epic.display_id = Lww::new(new_display_id, merge_ts.clone());
             }
         }
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BASE_PATH, formatRoute, parseRoute, type NavigableRoute } from "./router";
+import { BASE_PATH, epicRouteFor, formatRoute, parseRoute, type NavigableRoute } from "./router";
 
 const BASES = ["", "/next"] as const;
 
@@ -37,7 +37,12 @@ const ROUND_TRIP_CASES: Array<{ label: string; route: NavigableRoute; expectedSu
     expectedSuffix: "/epics?repo=all&status=active&q=shell",
   },
   {
-    label: "epic detail",
+    label: "epic detail canonical",
+    route: { kind: "epic", repo: "seed-repo", displayId: "SEE-E1" },
+    expectedSuffix: "/epics/seed-repo/SEE-E1",
+  },
+  {
+    label: "epic detail legacy ulid",
     route: { kind: "epic", id: "01JXYZ1234567890ABCDEFGHJK", repo: "seed-repo" },
     expectedSuffix: "/epics/01JXYZ1234567890ABCDEFGHJK?repo=seed-repo",
   },
@@ -111,7 +116,9 @@ describe("router", () => {
         const invalidPaths = [
           `${prefix}/does-not-exist`,
           `${prefix}/active/extra`,
-          `${prefix}/epics/01JABC/extra`,
+          `${prefix}/epics/seed-repo/SEE-E1/extra`,
+          `${prefix}/epics/bad.repo/SEE-E1`,
+          `${prefix}/epics/seed-repo/SEE.E1`,
           `${prefix}/t/seed-repo`,
           `${prefix}/t/seed-repo/SEE-1/other`,
           `${prefix}/epics/bad.id`,
@@ -147,5 +154,20 @@ describe("router", () => {
       formatRoute({ kind: "task", repo: "my.repo", displayId: "MY-1", full: false }, "/next"),
     ).toThrow();
     expect(() => formatRoute({ kind: "epic", id: "epic.1" }, "/next")).toThrow();
+    expect(() =>
+      formatRoute({ kind: "epic", repo: "my.repo", displayId: "MY-E1" }, "/next"),
+    ).toThrow();
+    expect(() =>
+      formatRoute({ kind: "epic", repo: "seed-repo", displayId: "SEE.E1" }, "/next"),
+    ).toThrow();
+  });
+
+  it("builds canonical epic routes via epicRouteFor when display_id is available", () => {
+    expect(
+      epicRouteFor({ repo_id: "seed-repo", id: "01EPIC", display_id: "SEE-E2" }),
+    ).toEqual({ kind: "epic", repo: "seed-repo", displayId: "SEE-E2" });
+    expect(
+      epicRouteFor({ repo_id: "seed-repo", id: "01EPIC", display_id: null }),
+    ).toEqual({ kind: "epic", id: "01EPIC", repo: "seed-repo" });
   });
 });
