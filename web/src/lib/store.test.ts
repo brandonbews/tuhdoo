@@ -440,4 +440,131 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     expect(onUndo).toHaveBeenCalledWith(["t-inbox"]);
     expect(store.getSnapshot().tasks[0].status).toBe("inbox");
   });
+
+  it("patchEpic sends repo, rolls back on error with Retry, and addEpicNote appends live", async () => {
+    const epic = {
+      repo_id: "seed-repo",
+      id: "01EPIC00000000000000000001",
+      title: "Initial Epic",
+      description: "Spec v1",
+      status: "planned" as const,
+      priority: null,
+      color: "#10b981",
+      created_at: 1000,
+      updated_at: 2000,
+      done_count: 1,
+      total_count: 3,
+      active_count: 2,
+    };
+    const updatedEpic = { ...epic, title: "Renamed Epic", status: "active" as const };
+    const patchSpy = vi
+      .spyOn(api, "patchEpic")
+      .mockRejectedValueOnce(new Error("503 down"))
+      .mockResolvedValueOnce(updatedEpic);
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({
+      epics: [epic],
+      activeEpic: { ...epic, notes: [], tasks: [] },
+      loaded: true,
+      scope: "seed-repo",
+    });
+
+    const okFail = await store.patchEpic(epic.id, epic.repo_id, {
+      title: "Renamed Epic",
+      status: "active",
+    });
+    expect(okFail).toBe(false);
+    expect(store.getSnapshot().activeEpic?.title).toBe("Initial Epic");
+    const errToast = store.getSnapshot().toasts[0];
+    expect(errToast.tone).toBe("error");
+    expect(errToast.retry).toBeTypeOf("function");
+
+    errToast.retry?.();
+    await vi.waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().activeEpic?.title).toBe("Renamed Epic");
+    });
+    expect(patchSpy).toHaveBeenLastCalledWith(epic.id, {
+      repo: "seed-repo",
+      title: "Renamed Epic",
+      status: "active",
+    });
+
+    const epicNote = {
+      id: "en1",
+      entity_id: epic.id,
+      actor: "you",
+      is_agent: false,
+      body: "Decision logged",
+      created_at: 4000,
+    };
+    vi.spyOn(api, "addEpicNote").mockResolvedValueOnce(epicNote);
+    await store.addEpicNote(epic.id, { repo: "seed-repo", body: "Decision logged" });
+    expect(store.getSnapshot().activeEpic?.notes).toEqual([epicNote]);
+  });
+
+  it("createEpic, upsertLabel, deleteLabel, setActiveEpicId reset, and signOut keep store consistent", async () => {
+    const repo = {
+      id: "seed-repo",
+      name: "seed-repo",
+      local_path: "/tmp/seed-repo",
+      prefix: "SEE",
+      color: "#10b981",
+      ledger_remote: null,
+      labels: [{ repo_id: "seed-repo", name: "web", color: "#3b82f6", task_count: 1 }],
+      sync: { head_oid: null, last_synced_at: null, last_error: null },
+    };
+    const task = makeTask({ labels: ["web"] });
+    const createdEpic = {
+      repo_id: "seed-repo",
+      id: "01EPIC00000000000000000002",
+      title: "New Epic",
+      description: "",
+      status: "active" as const,
+      priority: null,
+      color: "#10b981",
+      created_at: 1000,
+      updated_at: 1000,
+      done_count: 0,
+      total_count: 0,
+      active_count: 0,
+    };
+
+    vi.spyOn(api, "createEpic").mockResolvedValueOnce(createdEpic);
+    const updatedLabel = { repo_id: "seed-repo", name: "web", color: "#ef4444", task_count: 1 };
+    vi.spyOn(api, "upsertLabel").mockResolvedValueOnce(updatedLabel);
+    vi.spyOn(api, "deleteLabel").mockResolvedValueOnce({ ok: true });
+    vi.spyOn(api, "getEpic").mockReturnValueOnce(new Promise(() => {}));
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({
+      repos: [repo],
+      labels: repo.labels,
+      tasks: [task],
+      activeEpicNotFound: true,
+      hasAuthToken: true,
+      loaded: true,
+      scope: "seed-repo",
+    });
+
+    await store.createEpic({ repo: "seed-repo", title: "New Epic", status: "active" });
+    expect(store.getSnapshot().epics.map((e) => e.id)).toEqual([createdEpic.id]);
+
+    await store.upsertLabel({ repo: "seed-repo", name: "web", color: "#ef4444" });
+    expect(store.getSnapshot().labels[0].color).toBe("#ef4444");
+    expect(store.getSnapshot().repos[0].labels[0].color).toBe("#ef4444");
+
+    await store.deleteLabel("seed-repo", "web");
+    expect(store.getSnapshot().labels).toEqual([]);
+    expect(store.getSnapshot().repos[0].labels).toEqual([]);
+    expect(store.getSnapshot().tasks[0].labels).toEqual([]);
+
+    store.setActiveEpicId(createdEpic.id);
+    expect(store.getSnapshot().activeEpicNotFound).toBe(false);
+    expect(store.getSnapshot().activeEpic).toBeNull();
+
+    store.signOut();
+    expect(store.getSnapshot().hasAuthToken).toBe(false);
+  });
 });

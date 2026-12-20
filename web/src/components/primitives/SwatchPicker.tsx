@@ -49,6 +49,8 @@ export interface SwatchPickerProps {
   disabled?: boolean;
   showLabel?: boolean;
   aboveModal?: boolean;
+  resetKey?: number;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
 }
 
@@ -61,9 +63,24 @@ export function SwatchPicker({
   disabled = false,
   showLabel = false,
   aboveModal = false,
+  resetKey,
+  onOpenChange,
   className = "",
 }: SwatchPickerProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
+  const setOpen = (next: boolean) => {
+    const prev = openRef.current;
+    openRef.current = next;
+    setOpenState(next);
+    if (prev !== next) {
+      onOpenChangeRef.current?.(next);
+    }
+  };
   const [hexDraft, setHexDraft] = useState(value ?? "");
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 12, left: 12 });
@@ -71,8 +88,17 @@ export function SwatchPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const hexInputRef = useRef<HTMLInputElement>(null);
+  const prevResetKeyRef = useRef(resetKey);
   const inputId = useId();
   const errId = useId();
+
+  useEffect(() => {
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      setOpenState(false);
+      onOpenChangeRef.current?.(false);
+    }
+  }, [resetKey]);
 
   useEffect(() => {
     if (open) {
@@ -126,6 +152,7 @@ export function SwatchPicker({
 
   const handleHexSubmit = (e: FormEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     const trimmed = hexDraft.trim();
     if (!trimmed) {
       if (allowClear) {
@@ -155,7 +182,7 @@ export function SwatchPicker({
         aria-expanded={open}
         aria-label={ariaLabel}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
       >
         <span
           className={`sw-dot${value ? "" : " is-none"}`}
@@ -243,6 +270,9 @@ export function SwatchPicker({
                       if (error) setError(null);
                     }}
                   />
+                  <button type="submit" className="btn btn-sm btn-secondary">
+                    Apply
+                  </button>
                   {allowClear && value !== null && (
                     <button
                       type="button"
@@ -252,7 +282,7 @@ export function SwatchPicker({
                         setOpen(false);
                       }}
                     >
-                      Clear
+                      None
                     </button>
                   )}
                 </div>

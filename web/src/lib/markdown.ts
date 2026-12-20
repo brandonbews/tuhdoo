@@ -2,6 +2,7 @@ import { createElement, Fragment, type ReactNode } from "react";
 
 export interface MarkdownRenderOptions {
   inline?: boolean;
+  disableLinks?: boolean;
   onToggleCheckbox?: (checkboxIndex: number, nextChecked: boolean) => void;
   checkboxesDisabled?: boolean;
 }
@@ -28,7 +29,15 @@ export function isSafeLinkUrl(raw: string): boolean {
   return sanitizeSafeUrl(raw) !== null;
 }
 
-function renderSafeAnchor(key: string, href: string, label: ReactNode): ReactNode {
+function renderSafeAnchor(
+  key: string,
+  href: string,
+  label: ReactNode,
+  disableLinks?: boolean,
+): ReactNode {
+  if (disableLinks) {
+    return createElement(Fragment, { key }, label);
+  }
   const safeHref = sanitizeSafeUrl(href);
   if (!safeHref) {
     return createElement(Fragment, { key }, label);
@@ -80,7 +89,11 @@ function findClosingParen(src: string, openIndex: number): number {
   return -1;
 }
 
-function parseInline(text: string, keyPrefix: string): ReactNode[] {
+function parseInline(
+  text: string,
+  keyPrefix: string,
+  disableLinks?: boolean,
+): ReactNode[] {
   const out: ReactNode[] = [];
   let buf = "";
   let i = 0;
@@ -126,7 +139,7 @@ function parseInline(text: string, keyPrefix: string): ReactNode[] {
           const url = text.slice(closeBracket + 2, closeParen).trim();
           flush();
           const label = alt || url;
-          out.push(renderSafeAnchor(`${keyPrefix}-img-${tok++}`, url, label));
+          out.push(renderSafeAnchor(`${keyPrefix}-img-${tok++}`, url, label, disableLinks));
           i = closeParen + 1;
           continue;
         }
@@ -143,9 +156,9 @@ function parseInline(text: string, keyPrefix: string): ReactNode[] {
           const url = text.slice(closeBracket + 2, closeParen).trim();
           flush();
           const id = `${keyPrefix}-a-${tok++}`;
-          const labelNodes = parseInline(labelRaw, id);
+          const labelNodes = parseInline(labelRaw, id, disableLinks);
           if (isSafeLinkUrl(url)) {
-            out.push(renderSafeAnchor(id, url, labelNodes));
+            out.push(renderSafeAnchor(id, url, labelNodes, disableLinks));
           } else {
             out.push(createElement(Fragment, { key: id }, labelNodes));
           }
@@ -162,7 +175,9 @@ function parseInline(text: string, keyPrefix: string): ReactNode[] {
       if (end > i + 2) {
         flush();
         const id = `${keyPrefix}-b-${tok++}`;
-        out.push(createElement("strong", { key: id }, parseInline(text.slice(i + 2, end), id)));
+        out.push(
+          createElement("strong", { key: id }, parseInline(text.slice(i + 2, end), id, disableLinks)),
+        );
         i = end + 2;
         continue;
       }
@@ -187,7 +202,9 @@ function parseInline(text: string, keyPrefix: string): ReactNode[] {
       if (end > i + 1) {
         flush();
         const id = `${keyPrefix}-i-${tok++}`;
-        out.push(createElement("em", { key: id }, parseInline(text.slice(i + 1, end), id)));
+        out.push(
+          createElement("em", { key: id }, parseInline(text.slice(i + 1, end), id, disableLinks)),
+        );
         i = end + 1;
         continue;
       }
@@ -210,7 +227,7 @@ function parseInline(text: string, keyPrefix: string): ReactNode[] {
       const candidate = text.slice(i, end);
       if (isSafeLinkUrl(candidate)) {
         flush();
-        out.push(renderSafeAnchor(`${keyPrefix}-u-${tok++}`, candidate, candidate));
+        out.push(renderSafeAnchor(`${keyPrefix}-u-${tok++}`, candidate, candidate, disableLinks));
         i = end;
         continue;
       }
@@ -339,7 +356,7 @@ export function renderMarkdown(source: string, options: MarkdownRenderOptions = 
   if (options.inline) {
     const first = extractFirstParagraphInline(source);
     if (!first) return null;
-    return createElement(Fragment, null, parseInline(first, "inl"));
+    return createElement(Fragment, null, parseInline(first, "inl", options.disableLinks));
   }
 
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -395,7 +412,7 @@ export function renderMarkdown(source: string, options: MarkdownRenderOptions = 
         createElement(
           tag,
           { key, className: `md-h md-h${level}` },
-          parseInline(heading[2].trim(), key),
+          parseInline(heading[2].trim(), key, options.disableLinks),
         ),
       );
       i++;
@@ -455,14 +472,22 @@ export function renderMarkdown(source: string, options: MarkdownRenderOptions = 
                     ? () => options.onToggleCheckbox?.(idx, !checked)
                     : undefined,
                 }),
-                createElement("span", { className: "md-task-text" }, parseInline(content, itemKey)),
+                createElement(
+                  "span",
+                  { className: "md-task-text" },
+                  parseInline(content, itemKey, options.disableLinks),
+                ),
               ),
             ),
           );
         } else {
           const ulMatch = currentLine.match(UNORDERED_ITEM_RE);
           items.push(
-            createElement("li", { key: itemKey }, parseInline(ulMatch ? ulMatch[1] : currentLine, itemKey)),
+            createElement(
+              "li",
+              { key: itemKey },
+              parseInline(ulMatch ? ulMatch[1] : currentLine, itemKey, options.disableLinks),
+            ),
           );
         }
         i++;
@@ -485,7 +510,9 @@ export function renderMarkdown(source: string, options: MarkdownRenderOptions = 
       while (i < lines.length && ORDERED_ITEM_RE.test(lines[i])) {
         const m = lines[i].match(ORDERED_ITEM_RE);
         const itemKey = `${listKey}-li-${items.length}`;
-        items.push(createElement("li", { key: itemKey }, parseInline(m ? m[1] : lines[i], itemKey)));
+        items.push(
+          createElement("li", { key: itemKey }, parseInline(m ? m[1] : lines[i], itemKey, options.disableLinks)),
+        );
         i++;
       }
       blocks.push(createElement("ol", { key: listKey, className: "md-list md-ol" }, items));
@@ -512,7 +539,9 @@ export function renderMarkdown(source: string, options: MarkdownRenderOptions = 
       i++;
     }
     const key = `b-${blockKey++}`;
-    blocks.push(createElement("p", { key, className: "md-p" }, parseInline(paraLines.join(" "), key)));
+    blocks.push(
+      createElement("p", { key, className: "md-p" }, parseInline(paraLines.join(" "), key, options.disableLinks)),
+    );
   }
 
   return createElement("div", { className: "md-prose" }, blocks);

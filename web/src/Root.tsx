@@ -20,11 +20,13 @@ import {
 } from "./lib/router";
 import {
   TuhdooStore,
+  type EpicPatchFields,
+  type PatchEpicOptions,
   type PatchTasksOptions,
   type TaskPatchFields,
 } from "./lib/store";
 import { loadUiPrefs } from "./lib/uiPrefs";
-import type { Priority, TaskStatus, TaskView } from "./types";
+import type { EpicStatus, Priority, TaskStatus, TaskView } from "./types";
 
 const DevComponentSheet = import.meta.env.DEV
   ? lazy(() =>
@@ -106,7 +108,13 @@ export function Root() {
       if (currentScope !== "all" && currentScope !== route.repo) {
         store.setScope(route.repo, { persist: false });
       }
-      store.setActiveEpicId(null);
+      if (!route.full) {
+        const bgUrl = readBackgroundUrl(window.history.state);
+        const bgParsed = bgUrl ? parseRoute(bgUrl) : null;
+        store.setActiveEpicId(bgParsed && bgParsed.kind === "epic" ? bgParsed.id : null);
+      } else {
+        store.setActiveEpicId(null);
+      }
       store.setActiveTaskTarget({ repo: route.repo, displayId: route.displayId });
       return;
     }
@@ -217,6 +225,45 @@ export function Root() {
     [store],
   );
 
+  const handleDeleteLabel = useCallback(
+    (repoId: string, name: string) => store.deleteLabel(repoId, name),
+    [store],
+  );
+
+  const handleCreateEpic = useCallback(
+    (body: {
+      repo: string;
+      title: string;
+      description?: string;
+      status?: EpicStatus;
+      priority?: Priority | null;
+      color?: string | null;
+    }) => store.createEpic(body),
+    [store],
+  );
+
+  const handlePatchEpic = useCallback(
+    (
+      epicId: string,
+      repoId: string,
+      patch: EpicPatchFields,
+      options?: PatchEpicOptions,
+    ) => store.patchEpic(epicId, repoId, patch, options),
+    [store],
+  );
+
+  const handleAddEpicNote = useCallback(
+    (
+      epicId: string,
+      body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+    ) => store.addEpicNote(epicId, body),
+    [store],
+  );
+
+  const handleSignOut = useCallback(() => {
+    store.signOut();
+  }, [store]);
+
   const handleAttachRepo = useCallback((path: string) => store.attachRepo(path), [store]);
 
   const handlePatchRepo = useCallback(
@@ -288,9 +335,14 @@ export function Root() {
       onPatchTasks={handlePatchTasks}
       onCreateTask={handleCreateTask}
       onUpsertLabel={handleUpsertLabel}
+      onDeleteLabel={handleDeleteLabel}
+      onCreateEpic={handleCreateEpic}
+      onPatchEpic={handlePatchEpic}
+      onAddEpicNote={handleAddEpicNote}
       onAttachRepo={handleAttachRepo}
       onPatchRepo={handlePatchRepo}
       onAddTaskNote={handleAddTaskNote}
+      onSignOut={handleSignOut}
       onDismissToast={store.dismissToast}
       onPushToast={handlePushToast}
       onPushErrorToast={handlePushErrorToast}

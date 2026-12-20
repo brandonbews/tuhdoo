@@ -15,7 +15,6 @@ import {
   formatRoute,
   parseRoute,
   readBackgroundUrl,
-  type ActiveRoute,
   type AppRoute,
   type InboxRoute,
   type NavigableRoute,
@@ -26,7 +25,13 @@ import {
   type ShortcutTargetSource,
   type ShortcutViewKind,
 } from "../../lib/shortcuts";
-import type { PatchTasksOptions, StoreSnapshot, TaskPatchFields } from "../../lib/store";
+import type {
+  EpicPatchFields,
+  PatchEpicOptions,
+  PatchTasksOptions,
+  StoreSnapshot,
+  TaskPatchFields,
+} from "../../lib/store";
 import {
   BOARD_STATUS_LABELS,
   getInboxTasks,
@@ -47,6 +52,8 @@ import {
   PRIORITY_LABELS,
   defaultLabelColor,
   normalizeLabel,
+  type EpicStatus,
+  type EpicView,
   type LabelView,
   type Priority,
   type RepoView,
@@ -64,6 +71,7 @@ import {
   type PaletteMode,
 } from "../overlays/CommandPalette";
 import { ConfirmDialog } from "../overlays/ConfirmDialog";
+import { EpicModal } from "../overlays/EpicModal";
 import { Picker, type PickerOption } from "../overlays/Picker";
 import { QuickCaptureModal } from "../overlays/QuickCaptureModal";
 import { ShortcutsModal } from "../overlays/ShortcutsModal";
@@ -89,8 +97,13 @@ import {
   type TaskDetailController,
 } from "../tasks/TaskDetail";
 import { ActiveView } from "../views/ActiveView";
+import { DoneView } from "../views/DoneView";
+import { EpicDetailView, type EpicDetailController } from "../views/EpicDetailView";
+import { EpicsView } from "../views/EpicsView";
+import { HoldView } from "../views/HoldView";
 import { InboxView } from "../views/InboxView";
 import { NowView } from "../views/NowView";
+import { SettingsView } from "../views/SettingsView";
 import { Sidebar } from "./Sidebar";
 
 const ALL_STATUSES: readonly TaskStatus[] = [
@@ -154,6 +167,25 @@ interface AppShellProps {
     labels?: string[];
   }) => Promise<unknown>;
   onUpsertLabel: (body: { repo: string; name: string; color?: string }) => Promise<LabelView>;
+  onDeleteLabel: (repoId: string, name: string) => Promise<void>;
+  onCreateEpic: (body: {
+    repo: string;
+    title: string;
+    description?: string;
+    status?: EpicStatus;
+    priority?: Priority | null;
+    color?: string | null;
+  }) => Promise<EpicView>;
+  onPatchEpic: (
+    epicId: string,
+    repoId: string,
+    patch: EpicPatchFields,
+    options?: PatchEpicOptions,
+  ) => Promise<boolean>;
+  onAddEpicNote: (
+    epicId: string,
+    body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
+  ) => Promise<unknown>;
   onAttachRepo: (path: string) => Promise<RepoView>;
   onPatchRepo: (
     repoId: string,
@@ -164,6 +196,7 @@ interface AppShellProps {
     body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
     options?: { silent?: boolean },
   ) => Promise<unknown>;
+  onSignOut: () => void;
   onDismissToast: (id: number) => void;
   onPushToast: (message: string) => void;
   onPushErrorToast: (message: string, subtext?: string) => void;
@@ -259,17 +292,8 @@ function routeHeading(route: AppRoute, store: StoreSnapshot): string {
   }
 }
 
-function routeQueryBadges(route: AppRoute): Array<{ key: string; value: string }> {
-  const chips: Array<{ key: string; value: string }> = [];
-  if (route.kind === "epics") {
-    if (route.status) chips.push({ key: "status", value: route.status });
-    if (route.q) chips.push({ key: "q", value: route.q });
-  } else if ((route.kind === "hold" || route.kind === "done") && route.q) {
-    chips.push({ key: "q", value: route.q });
-  } else if (route.kind === "settings" && route.section) {
-    chips.push({ key: "section", value: `#${route.section}` });
-  }
-  return chips;
+function routeQueryBadges(_route: AppRoute): Array<{ key: string; value: string }> {
+  return [];
 }
 
 export function AppShell({
@@ -286,9 +310,14 @@ export function AppShell({
   onPatchTasks,
   onCreateTask,
   onUpsertLabel,
+  onDeleteLabel,
+  onCreateEpic,
+  onPatchEpic,
+  onAddEpicNote,
   onAttachRepo,
   onPatchRepo,
   onAddTaskNote,
+  onSignOut,
   onDismissToast,
   onPushToast,
   onPushErrorToast,
@@ -302,6 +331,7 @@ export function AppShell({
   const [paletteMode, setPaletteMode] = useState<PaletteMode>("command");
   const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [epicModalOpen, setEpicModalOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -332,6 +362,7 @@ export function AppShell({
   const pendingChordRef = useRef<"g" | null>(null);
   const chordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const taskDetailControllerRef = useRef<TaskDetailController | null>(null);
+  const epicDetailControllerRef = useRef<EpicDetailController | null>(null);
   const splitPaneRef = useRef<HTMLElement | null>(null);
   const splitDragRef = useRef<{ startX: number; startWidth: number; latestWidth: number } | null>(null);
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
@@ -390,9 +421,15 @@ export function AppShell({
   const supportsVisualList =
     mainViewRoute.kind === "active" ||
     mainViewRoute.kind === "now" ||
-    mainViewRoute.kind === "inbox";
+    mainViewRoute.kind === "inbox" ||
+    mainViewRoute.kind === "epic" ||
+    mainViewRoute.kind === "hold" ||
+    mainViewRoute.kind === "done";
   const supportsSelection =
     mainViewRoute.kind === "active" ||
+    mainViewRoute.kind === "epic" ||
+    mainViewRoute.kind === "hold" ||
+    mainViewRoute.kind === "done" ||
     (mainViewRoute.kind === "inbox" && effectiveInboxLayout === "list");
 
   const explicitRepo =
@@ -402,15 +439,23 @@ export function AppShell({
     repoSwitcherOpen || syncAnchor || appearanceAnchor || taskPicker || blockedPrompt,
   );
   const anyModalOpen = Boolean(
-    store.authRequired || paletteOpen || captureOpen || attachOpen || shortcutsOpen || confirmPrompt,
+    store.authRequired ||
+      paletteOpen ||
+      captureOpen ||
+      epicModalOpen ||
+      attachOpen ||
+      shortcutsOpen ||
+      confirmPrompt,
   );
 
-  // Clear selection and focus when scope or primary view kind changes.
+  const activeEpicRouteId = mainViewRoute.kind === "epic" ? mainViewRoute.id : "";
+
+  // Clear selection and focus when scope, primary view kind, or active epic changes.
   useEffect(() => {
     setSelectedIds(new Set());
     selectionAnchorRef.current = null;
     setFocusedTaskId(null);
-  }, [store.scope, mainViewRoute.kind]);
+  }, [store.scope, mainViewRoute.kind, activeEpicRouteId]);
 
   // Clear visual/active task lists when leaving views that report them.
   useEffect(() => {
@@ -446,15 +491,16 @@ export function AppShell({
     }
   }, [supportsSelection, activeTaskIds, selectedIds]);
 
-  // Prune focusedTaskId when it is no longer in visualTaskIds on Active or Now (unless open).
+  // Prune focusedTaskId when it is no longer in visualTaskIds (unless open).
   // InboxView synchronizes focus directly against live inbox items to preserve Undo refocus.
+  const shouldPruneFocus = supportsVisualList && mainViewRoute.kind !== "inbox";
   useEffect(() => {
-    if ((mainViewRoute.kind !== "active" && mainViewRoute.kind !== "now") || !focusedTaskId) return;
+    if (!shouldPruneFocus || !focusedTaskId) return;
     if (openTask?.id === focusedTaskId) return;
     if (!visualTaskIds.includes(focusedTaskId)) {
       setFocusedTaskId(null);
     }
-  }, [mainViewRoute.kind, focusedTaskId, visualTaskIds, openTask?.id]);
+  }, [shouldPruneFocus, focusedTaskId, visualTaskIds, openTask?.id]);
 
   // Clear pending composer focus request once no task route is open.
   useEffect(() => {
@@ -497,6 +543,7 @@ export function AppShell({
     setConfirmPrompt(null);
     setPaletteOpen(false);
     setCaptureOpen(false);
+    setEpicModalOpen(false);
     setAttachOpen(false);
     setShortcutsOpen(false);
   }, [store.authRequired]);
@@ -569,6 +616,12 @@ export function AppShell({
     return ctrl.flushPendingEdits();
   }, []);
 
+  const flushBeforeLeaveEpic = useCallback(async (): Promise<boolean> => {
+    const ctrl = epicDetailControllerRef.current;
+    if (!ctrl) return true;
+    return ctrl.flushPendingEdits();
+  }, []);
+
   const navigateGuarded = useCallback(
     async (target: NavigableRoute, options?: { replace?: boolean }): Promise<boolean> => {
       const leavingCurrentTask =
@@ -580,10 +633,18 @@ export function AppShell({
         const ok = await flushBeforeLeaveTask();
         if (!ok) return false;
       }
+      const leavingCurrentEpic =
+        mainViewRoute.kind === "epic" &&
+        target.kind !== "task" &&
+        (target.kind !== "epic" || target.id !== mainViewRoute.id);
+      if (leavingCurrentEpic) {
+        const ok = await flushBeforeLeaveEpic();
+        if (!ok) return false;
+      }
       onNavigate(target, options);
       return true;
     },
-    [route, flushBeforeLeaveTask, onNavigate],
+    [route, mainViewRoute, flushBeforeLeaveTask, flushBeforeLeaveEpic, onNavigate],
   );
 
   const handleSelectScopeGuarded = useCallback(
@@ -610,8 +671,12 @@ export function AppShell({
     if (route.kind !== "task") return;
     const ok = await flushBeforeLeaveTask();
     if (!ok) return;
+    if (!route.full && mainViewRoute.kind === "epic") {
+      const epicOk = await flushBeforeLeaveEpic();
+      if (!epicOk) return;
+    }
     onNavigate({ ...route, full: !route.full }, { replace: true });
-  }, [route, flushBeforeLeaveTask, onNavigate]);
+  }, [route, mainViewRoute.kind, flushBeforeLeaveTask, flushBeforeLeaveEpic, onNavigate]);
 
   const handleOpenTask = useCallback(
     (task: TaskView, full: boolean) => {
@@ -626,15 +691,15 @@ export function AppShell({
     [navigateGuarded],
   );
 
-  const handleUpdateActiveRoute = useCallback(
-    (nextActive: ActiveRoute, options?: { replace?: boolean }) => {
+  const handleUpdateViewRoute = useCallback(
+    (nextView: NavigableRoute, options?: { replace?: boolean }) => {
       if (route.kind === "task" && !route.full) {
-        const nextBgUrl = formatRoute(nextActive);
+        const nextBgUrl = formatRoute(nextView);
         window.history.replaceState({ backgroundUrl: nextBgUrl }, "", currentBrowserUrl());
         setBgRouteTick((n) => n + 1);
         return;
       }
-      onNavigate(nextActive, options);
+      onNavigate(nextView, options);
     },
     [route, onNavigate],
   );
@@ -1093,6 +1158,7 @@ export function AppShell({
           confirmPromptRef.current?.onCancel?.();
           setConfirmPrompt(null);
           setCaptureOpen(false);
+          setEpicModalOpen(false);
           setAttachOpen(false);
           setShortcutsOpen(false);
           setPaletteInitialQuery("");
@@ -1149,6 +1215,7 @@ export function AppShell({
           setConfirmPrompt(null);
           setPaletteOpen(false);
           setCaptureOpen(false);
+          setEpicModalOpen(false);
           setAttachOpen(false);
           setShortcutsOpen(false);
           break;
@@ -1741,7 +1808,7 @@ export function AppShell({
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
                 overlayResetKey={overlayResetKey}
-                onUpdateRoute={handleUpdateActiveRoute}
+                onUpdateRoute={handleUpdateViewRoute}
                 onUpdateUiPrefs={updateUiPrefs}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
@@ -1755,6 +1822,98 @@ export function AppShell({
                 }
                 onOpenPicker={handleOpenTaskPicker}
                 onNavigate={(target) => void navigateGuarded(target)}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "epics" ? (
+              <EpicsView
+                route={mainViewRoute}
+                store={store}
+                onUpdateRoute={handleUpdateViewRoute}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onToggleSidebar={toggleSidebar}
+                onOpenNewEpic={() => setEpicModalOpen(true)}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "epic" ? (
+              <EpicDetailView
+                route={mainViewRoute}
+                store={store}
+                visibleProps={uiPrefs.visibleProps}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                selectedIds={selectedIds}
+                overlayResetKey={overlayResetKey}
+                controllerRef={epicDetailControllerRef}
+                onVisualOrderChange={setVisualTaskIds}
+                onActiveTaskIdsChange={setActiveTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenCapture={() => setCaptureOpen(true)}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onToggleSelect={handleToggleSelect}
+                onOpenTaskPicker={handleOpenTaskPicker}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onPatchEpic={onPatchEpic}
+                onAddEpicNote={onAddEpicNote}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "hold" ? (
+              <HoldView
+                route={mainViewRoute}
+                store={store}
+                visibleProps={uiPrefs.visibleProps}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                selectedIds={selectedIds}
+                onUpdateRoute={handleUpdateViewRoute}
+                onVisualOrderChange={setVisualTaskIds}
+                onActiveTaskIdsChange={setActiveTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenCapture={() => setCaptureOpen(true)}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onToggleSelect={handleToggleSelect}
+                onMoveStatus={(taskId, nextStatus, anchor) =>
+                  applyStatusChange([taskId], nextStatus, anchor)
+                }
+                onOpenPicker={handleOpenTaskPicker}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : !isFirstRunEmpty && mainViewRoute.kind === "done" ? (
+              <DoneView
+                route={mainViewRoute}
+                store={store}
+                visibleProps={uiPrefs.visibleProps}
+                focusedTaskId={focusedTaskId}
+                openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                selectedIds={selectedIds}
+                onUpdateRoute={handleUpdateViewRoute}
+                onVisualOrderChange={setVisualTaskIds}
+                onActiveTaskIdsChange={setActiveTaskIds}
+                onToggleSidebar={toggleSidebar}
+                onOpenTask={(t) => handleOpenTask(t, false)}
+                onFocusTask={setFocusedTaskId}
+                onToggleSelect={handleToggleSelect}
+                onOpenPicker={handleOpenTaskPicker}
+                onNavigate={(target) => void navigateGuarded(target)}
+                onPushErrorToast={onPushErrorToast}
+              />
+            ) : mainViewRoute.kind === "settings" ? (
+              <SettingsView
+                route={mainViewRoute}
+                store={store}
+                appearance={appearance}
+                overlayResetKey={overlayResetKey}
+                onUpdateAppearance={onUpdateAppearance}
+                onNavigate={(target, opts) => void navigateGuarded(target, opts)}
+                onToggleSidebar={toggleSidebar}
+                onOpenAttachRepo={() => setAttachOpen(true)}
+                onRetrySync={onRetrySync}
+                onPatchRepo={onPatchRepo}
+                onUpsertLabel={onUpsertLabel}
+                onDeleteLabel={onDeleteLabel}
+                onSignOut={onSignOut}
+                onPushToast={onPushToast}
                 onPushErrorToast={onPushErrorToast}
               />
             ) : (
@@ -1886,15 +2045,9 @@ export function AppShell({
                             : "Loading workspace…"}
                         </h2>
                         <p className="placeholder-desc">
-                          {mainViewRoute.kind === "epic"
-                            ? store.activeEpicNotFound
-                              ? `Epic ${mainViewRoute.id} was not found.`
-                              : store.activeEpic
-                                ? `${store.activeEpic.title} (${store.activeEpic.done_count}/${store.activeEpic.total_count} done)`
-                                : `Loading epic ${mainViewRoute.id}…`
-                            : store.error
-                              ? `Error loading workspace: ${store.error}`
-                              : "Workspace shell connected to the live daemon store."}
+                          {store.error
+                            ? `Error loading workspace: ${store.error}`
+                            : "Workspace shell connected to the live daemon store."}
                         </p>
 
                         {queryBadges.length > 0 && (
@@ -2058,6 +2211,14 @@ export function AppShell({
         onCreateTask={onCreateTask}
         onCreateLabel={(repo, name, color) => onUpsertLabel({ repo, name, color })}
         onClose={() => setCaptureOpen(false)}
+      />
+
+      <EpicModal
+        open={epicModalOpen}
+        repos={store.repos}
+        scope={store.scope}
+        onCreateEpic={onCreateEpic}
+        onClose={() => setEpicModalOpen(false)}
       />
 
       <AttachRepoModal

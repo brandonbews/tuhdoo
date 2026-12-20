@@ -16,6 +16,7 @@ export interface TaskListProps {
   focusedTaskId: string | null;
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
+  embedded?: boolean;
   onToggleGroup: (groupKey: string) => void;
   onOpenTask: (task: TaskView) => void;
   onFocusTask: (taskId: string) => void;
@@ -39,6 +40,7 @@ export function TaskList({
   focusedTaskId,
   openTaskId,
   selectedIds,
+  embedded = false,
   onToggleGroup,
   onOpenTask,
   onFocusTask,
@@ -48,9 +50,12 @@ export function TaskList({
   renderRowActions,
 }: TaskListProps) {
   const hasBulk = selectedIds.size > 0;
+  const containerClass = embedded
+    ? "task-list-embedded"
+    : `view-scroll${hasBulk ? " has-bulk" : ""}`;
 
   return (
-    <div className={`view-scroll${hasBulk ? " has-bulk" : ""}`}>
+    <div className={containerClass}>
       {groups.map((group) => {
         const collapsed = Boolean(group.label && collapsedGroups.has(group.key));
         return (
