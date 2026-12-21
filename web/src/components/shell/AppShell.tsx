@@ -502,15 +502,15 @@ export function AppShell({
       blockedPrompt ||
       mobileMoreOpen,
   );
-  const anyModalOpen = Boolean(
+  const otherModalOpen = Boolean(
     store.authRequired ||
       paletteOpen ||
       captureOpen ||
       epicModalOpen ||
       attachOpen ||
-      shortcutsOpen ||
       confirmPrompt,
   );
+  const anyModalOpen = otherModalOpen || shortcutsOpen;
 
   const activeEpicRouteKey =
     mainViewRoute.kind === "epic"
@@ -1255,6 +1255,7 @@ export function AppShell({
           ctrlKey: e.ctrlKey,
           altKey: e.altKey,
           shiftKey: e.shiftKey,
+          repeat: e.repeat,
           isComposing: e.isComposing,
           keyCode: e.keyCode,
         },
@@ -1270,6 +1271,7 @@ export function AppShell({
             effectiveInboxLayout === "stack",
           isEditable: isEditableElement(e.target),
           modalOpen: anyModalOpen || tabletDrawerOpen || (!anyPopoverOpen && domOverlayOpen),
+          shortcutsOpen: shortcutsOpen && !otherModalOpen && !tabletDrawerOpen,
           popoverOpen: anyPopoverOpen,
           splitPaneOpen: isSplitTask,
           composerOpen: composerFocused,
@@ -1338,6 +1340,11 @@ export function AppShell({
           e.preventDefault();
           clearChord();
           setShortcutsOpen(true);
+          break;
+        case "close_shortcuts":
+          e.preventDefault();
+          clearChord();
+          setShortcutsOpen(false);
           break;
         case "close_popover":
           e.preventDefault();
@@ -1507,6 +1514,9 @@ export function AppShell({
     effectiveInboxLayout,
     supportsSelection,
     anyModalOpen,
+    otherModalOpen,
+    shortcutsOpen,
+    tabletDrawerOpen,
     anyPopoverOpen,
     hasRepos,
     explicitRepo,
@@ -1538,6 +1548,10 @@ export function AppShell({
 
   const closeAppearance = useCallback(() => {
     setAppearanceAnchor(null);
+  }, []);
+
+  const closeShortcuts = useCallback(() => {
+    setShortcutsOpen(false);
   }, []);
 
   const offline = store.sseStatus === "disconnected" && !store.authRequired;
@@ -1895,6 +1909,11 @@ export function AppShell({
               setSyncAnchor(null);
               setAppearanceAnchor((cur) => (cur ? null : anchor));
             }}
+            onOpenShortcuts={() => {
+              if (isTablet) setTabletDrawerOpen(false);
+              setShortcutsOpen(true);
+            }}
+            shortcutsOpen={shortcutsOpen}
             onOpenAttachRepo={() => {
               if (isTablet) setTabletDrawerOpen(false);
               setAttachOpen(true);
@@ -2511,7 +2530,18 @@ export function AppShell({
         onClose={() => setAttachOpen(false)}
       />
 
-      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <ShortcutsModal
+        open={shortcutsOpen}
+        context={{
+          view: mainViewRoute.kind,
+          activeLayout: effectiveActiveLayout,
+          inboxLayout: effectiveInboxLayout,
+          splitPaneOpen: isSplitTask,
+          hasRepos,
+          isWelcome: isFirstRunEmpty && mainViewRoute.kind !== "settings",
+        }}
+        onClose={closeShortcuts}
+      />
 
       {pickerConfig && (
         <Picker

@@ -531,6 +531,22 @@ export function AlertIcon({ size = 13 }: { size?: number }) {
   );
 }
 
+export function QuestionIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M6.3 6.3a1.75 1.75 0 0 1 3.35.7c0 1.05-1.65 1.35-1.65 2.2"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="11.4" r="0.8" fill="currentColor" />
+    </svg>
+  );
+}
+
 export function MoreIcon({ size = 15 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
