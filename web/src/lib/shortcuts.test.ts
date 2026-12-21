@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  getShortcutModalSections,
   resolveShortcut,
   type ShortcutAction,
   type ShortcutContext,
@@ -24,6 +25,91 @@ describe("resolveShortcut", () => {
     ["C opens attach repo when 0 repos", { key: "c" }, { hasRepos: false }, { type: "open_attach_repo" }],
     ["[ toggles sidebar", { key: "[" }, {}, { type: "toggle_sidebar" }],
     ["? opens shortcuts", { key: "?", shiftKey: true }, {}, { type: "open_shortcuts" }],
+    ["? opens shortcuts without shiftKey", { key: "?" }, {}, { type: "open_shortcuts" }],
+    [
+      "? closes shortcuts when shortcuts modal is open",
+      { key: "?", shiftKey: true },
+      { modalOpen: true, shortcutsOpen: true },
+      { type: "close_shortcuts" },
+    ],
+    [
+      "? closes shortcuts without shiftKey when open",
+      { key: "?" },
+      { modalOpen: true, shortcutsOpen: true },
+      { type: "close_shortcuts" },
+    ],
+    [
+      "? ignored while typing in input when shortcuts closed",
+      { key: "?", shiftKey: true },
+      { isEditable: true },
+      null,
+    ],
+    [
+      "? ignored while typing in input even if shortcutsOpen flag set",
+      { key: "?", shiftKey: true },
+      { modalOpen: true, shortcutsOpen: true, isEditable: true },
+      null,
+    ],
+    [
+      "? ignored when another modal is open",
+      { key: "?", shiftKey: true },
+      { modalOpen: true, shortcutsOpen: false },
+      null,
+    ],
+    [
+      "? ignored when a popover is open",
+      { key: "?", shiftKey: true },
+      { modalOpen: true, shortcutsOpen: true, popoverOpen: true },
+      null,
+    ],
+    [
+      "? ignored with Cmd modifier when shortcuts open",
+      { key: "?", metaKey: true },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "? ignored with Ctrl modifier when shortcuts open",
+      { key: "?", ctrlKey: true },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "? ignored with Alt modifier when shortcuts open",
+      { key: "?", altKey: true },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "? ignored during IME composition when shortcuts open",
+      { key: "?", isComposing: true },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "? key auto-repeat ignored when closed",
+      { key: "?", shiftKey: true, repeat: true },
+      {},
+      null,
+    ],
+    [
+      "? key auto-repeat ignored when shortcuts modal is open",
+      { key: "?", shiftKey: true, repeat: true },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "Other single-key shortcuts stay blocked when shortcuts modal is open",
+      { key: "c" },
+      { modalOpen: true, shortcutsOpen: true },
+      null,
+    ],
+    [
+      "Esc still closes shortcuts modal",
+      { key: "Escape" },
+      { modalOpen: true, shortcutsOpen: true },
+      { type: "close_modal" },
+    ],
 
     // / per view
     ["/ focuses inline filter on Active", { key: "/" }, { view: "active" }, { type: "focus_inline_filter" }],
@@ -121,5 +207,158 @@ describe("resolveShortcut", () => {
     ["Single-key ignored while popover open", { key: "s" }, { popoverOpen: true }, null],
   ])("%s", (_name, event, ctxPatch, expected) => {
     expect(resolveShortcut(event, { ...baseCtx, ...ctxPatch })).toEqual(expected);
+  });
+});
+
+describe("getShortcutModalSections", () => {
+  it("spotlights Now shortcuts without list-only selection or board column arrows", () => {
+    const sections = getShortcutModalSections({ view: "now", hasRepos: true });
+    expect(sections.inThisView.title).toBe("In this view — Now");
+    expect(sections.inThisView.rows.map((r) => r.keys)).toContain("R");
+    expect(sections.inThisView.rows.map((r) => r.keys)).toContain("J / K or ↓ / ↑");
+    expect(sections.inThisView.rows.map((r) => r.keys)).not.toContain("X; Shift+click");
+    expect(sections.inThisView.rows.map((r) => r.keys)).not.toContain("← / →");
+    expect(sections.otherViews.map((g) => g.id)).not.toContain("now");
+    expect(sections.otherViews.map((g) => g.id)).toContain("inbox-stack");
+  });
+
+  it("spotlights Inbox stack triage keys and omits S/P", () => {
+    const sections = getShortcutModalSections({
+      view: "inbox",
+      inboxLayout: "stack",
+      hasRepos: true,
+    });
+    expect(sections.inThisView.title).toBe("In this view — Inbox stack");
+    expect(sections.inThisView.rows.map((r) => r.keys)).toEqual([
+      "1",
+      "2",
+      "3–6",
+      "E / L",
+      "↵",
+      "J / K or ↓ / ↑",
+    ]);
+    expect(sections.otherViews.map((g) => g.id)).not.toContain("inbox-stack");
+  });
+
+  it("spotlights Inbox list shortcuts and keeps Inbox stack in other views", () => {
+    const sections = getShortcutModalSections({
+      view: "inbox",
+      inboxLayout: "list",
+      hasRepos: true,
+    });
+    expect(sections.inThisView.title).toBe("In this view — Inbox list");
+    expect(sections.inThisView.rows.map((r) => r.keys)).toContain("S / P");
+    expect(sections.inThisView.rows.map((r) => r.keys)).toContain("X; Shift+click");
+    expect(sections.otherViews.map((g) => g.id)).toContain("inbox-stack");
+    expect(sections.otherViews.map((g) => g.id)).not.toContain("list-board");
+  });
+
+  it("differentiates Active board vs Active list", () => {
+    const board = getShortcutModalSections({
+      view: "active",
+      activeLayout: "board",
+      hasRepos: true,
+    });
+    expect(board.inThisView.title).toBe("In this view — Active board");
+    expect(board.inThisView.rows.map((r) => r.keys)).toContain("← / →");
+    expect(board.inThisView.rows.map((r) => r.keys)).toContain("/");
+
+    const list = getShortcutModalSections({
+      view: "active",
+      activeLayout: "list",
+      hasRepos: true,
+    });
+    expect(list.inThisView.title).toBe("In this view — Active list");
+    expect(list.inThisView.rows.map((r) => r.keys)).not.toContain("← / →");
+    expect(list.inThisView.rows.map((r) => r.keys)).toContain("/");
+  });
+
+  it("spotlights Epics filter shortcuts and Epic detail task shortcuts", () => {
+    const epics = getShortcutModalSections({ view: "epics", hasRepos: true });
+    expect(epics.inThisView.title).toBe("In this view — Epics");
+    expect(epics.inThisView.rows.map((r) => r.keys)).toEqual(["/", "Esc"]);
+    expect(epics.inThisView.note).toBeTruthy();
+
+    const epic = getShortcutModalSections({ view: "epic", hasRepos: true });
+    expect(epic.inThisView.title).toBe("In this view — Epic");
+    expect(epic.inThisView.rows.map((r) => r.keys)).toContain("⌘↵");
+    expect(epic.inThisView.rows.map((r) => r.keys)).toContain("X; Shift+click");
+  });
+
+  it("spotlights On hold, Done, and Settings accurately", () => {
+    const hold = getShortcutModalSections({ view: "hold", hasRepos: true });
+    expect(hold.inThisView.title).toBe("In this view — On hold");
+    expect(hold.inThisView.rows.map((r) => r.keys)).toContain("/");
+
+    const done = getShortcutModalSections({ view: "done", hasRepos: true });
+    expect(done.inThisView.title).toBe("In this view — Done");
+    expect(done.inThisView.rows.map((r) => r.keys)).toContain("/");
+
+    const settings = getShortcutModalSections({ view: "settings", hasRepos: true });
+    expect(settings.inThisView.title).toBe("In this view — Settings");
+    expect(settings.inThisView.rows.map((r) => r.keys)).toEqual(["/"]);
+    expect(settings.inThisView.note).toBeTruthy();
+  });
+
+  it("spotlights Task split pane with context-aware background shortcuts", () => {
+    const overBoard = getShortcutModalSections({
+      view: "active",
+      activeLayout: "board",
+      splitPaneOpen: true,
+      hasRepos: true,
+    });
+    expect(overBoard.inThisView.title).toBe("In this view — Task split pane");
+    expect(overBoard.inThisView.rows.map((r) => r.keys)).toContain("⌘↵");
+    expect(overBoard.inThisView.rows.map((r) => r.keys)).toContain("Esc");
+    expect(overBoard.inThisView.rows.map((r) => r.keys)).toContain("← / →");
+    expect(overBoard.inThisView.rows.map((r) => r.keys)).toContain("S / P");
+    expect(overBoard.otherViews.map((g) => g.id)).not.toContain("task-detail");
+
+    const overInboxStack = getShortcutModalSections({
+      view: "inbox",
+      inboxLayout: "stack",
+      splitPaneOpen: true,
+      hasRepos: true,
+    });
+    expect(overInboxStack.inThisView.rows.map((r) => r.keys)).toContain("1 / 2");
+    expect(overInboxStack.inThisView.rows.map((r) => r.keys)).toContain("3–6");
+    expect(overInboxStack.inThisView.rows.map((r) => r.keys)).not.toContain("S / P");
+
+    const overNow = getShortcutModalSections({
+      view: "now",
+      splitPaneOpen: true,
+      hasRepos: true,
+    });
+    expect(overNow.inThisView.rows.map((r) => r.keys)).toContain("R");
+  });
+
+  it("spotlights full-page Task detail", () => {
+    const fullTask = getShortcutModalSections({ view: "task", hasRepos: true });
+    expect(fullTask.inThisView.title).toBe("In this view — Task detail");
+    expect(fullTask.inThisView.rows[0]).toEqual({ label: "Back to split pane", keys: "⌘↵" });
+    expect(fullTask.otherViews.map((g) => g.id)).not.toContain("task-detail");
+  });
+
+  it("adapts Anywhere C shortcut when no repos are attached and documents ? toggle", () => {
+    const noRepos = getShortcutModalSections({ view: "now", hasRepos: false });
+    expect(noRepos.anywhere.rows).toContainEqual({ label: "Attach repository", keys: "C" });
+    expect(noRepos.anywhere.rows).toContainEqual({ label: "Show or close shortcuts", keys: "?" });
+  });
+
+  it("spotlights Welcome shortcuts on the first-run empty screen", () => {
+    const welcome = getShortcutModalSections({
+      view: "active",
+      activeLayout: "board",
+      hasRepos: false,
+      isWelcome: true,
+    });
+    expect(welcome.inThisView.title).toBe("In this view — Welcome");
+    expect(welcome.inThisView.rows).toEqual([
+      { label: "Attach repository", keys: "C" },
+      { label: "Command palette", keys: "⌘K" },
+      { label: "Search tasks and epics", keys: "/" },
+    ]);
+    expect(welcome.inThisView.note).toBeTruthy();
+    expect(welcome.otherViews.map((g) => g.id)).toContain("list-board");
   });
 });

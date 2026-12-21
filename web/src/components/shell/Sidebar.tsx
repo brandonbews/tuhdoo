@@ -13,6 +13,7 @@ import {
   NavHoldIcon,
   NavInboxIcon,
   NavNowIcon,
+  QuestionIcon,
   SettingsIcon,
   SidebarIcon,
 } from "../primitives/Icons";
@@ -41,6 +42,8 @@ interface SidebarProps {
   onSelectScope: (scope: string) => void;
   onOpenSync: (anchor: HTMLElement) => void;
   onOpenAppearance: (anchor: HTMLElement) => void;
+  onOpenShortcuts: () => void;
+  shortcutsOpen: boolean;
   onOpenAttachRepo: () => void;
   onRetryConnect: () => void;
   onToggleCollapse: () => void;
@@ -70,6 +73,8 @@ export function Sidebar({
   onSelectScope,
   onOpenSync,
   onOpenAppearance,
+  onOpenShortcuts,
+  shortcutsOpen,
   onOpenAttachRepo,
   onRetryConnect,
   onToggleCollapse,
@@ -355,6 +360,19 @@ export function Sidebar({
               {appearance.resolved === "dark" ? "Dark" : "Light"}
             </span>
           </button>
+
+          <Tooltip label="Keyboard shortcuts" shortcut="?" placement="top">
+            <button
+              type="button"
+              className={`icon-btn${shortcutsOpen ? " active" : ""}`}
+              aria-label="Keyboard shortcuts"
+              aria-haspopup="dialog"
+              aria-expanded={shortcutsOpen}
+              onClick={onOpenShortcuts}
+            >
+              <QuestionIcon size={14} />
+            </button>
+          </Tooltip>
 
           <Tooltip label="Settings" shortcut="G S" placement="top">
             <a
