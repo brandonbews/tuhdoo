@@ -1,144 +1,177 @@
 ---
 import Base from "../layouts/Base.astro";
 import { landingHead } from "../lib/head";
+import { REPO_URL } from "../lib/site";
 ---
 
 <Base head={landingHead()}>
   <main id="main" class="landing">
     <section class="hero">
-      <h1>One daemon. Hidden Git ref. Zero repo clutter.</h1>
+      <h1>
+        Tasks for you and<br class="hero-break" /> your coding agents.
+      </h1>
       <p class="lede">
-        tuhdoo is a local-first task tracker built for coding agents first, with
-        a calm embedded Web App when you want one. A single lightweight Rust
-        daemon manages every repository on your machine, exposes one global MCP
-        endpoint, and syncs epics, tasks, and notes inside a hidden Git ref
-        (<code>refs/tuhdoo/data</code>) over the remote you already have — no
-        vendor, no accounts, and no floating markdown plans.
+        Synced through Git. Invisible in your repo. Open on localhost or your
+        phone.
       </p>
       <div class="hero-actions">
         <a class="button" href="/docs/getting-started">Get started</a>
-        <code class="install-snippet">tuhdoo service install &amp;&amp; tuhdoo open</code>
+        <code class="cmd-pill"
+          ><span class="cmd-prompt" aria-hidden="true">$</span>tuhdoo service
+          install &amp;&amp; tuhdoo open</code
+        >
       </div>
-    </section>
 
-    <section class="section">
-      <h2>Stored in Git, invisible on GitHub.</h2>
-      <p>
-        Coordination data lives on a custom Git ref —
-        <code>refs/tuhdoo/data</code> — written straight into the Git object
-        database with zero worktrees. It stays hidden from GitHub's branch
-        dropdown, never triggers CI or preview deploys, and auto-merges offline
-        edits per field using Hybrid Logical Clocks. A disposable local SQLite
-        FTS5 index keeps filtering, epic progress, and search instantaneous.
-      </p>
-    </section>
-
-    <section class="section">
-      <h2>Built for agents, UI optional</h2>
-      <p>
-        Configure one global
-        <a href="https://modelcontextprotocol.io" rel="noopener">Streamable HTTP MCP</a>
-        URL (<code>http://127.0.0.1:7420/mcp</code>) across every project. Nine
-        focused tools give agents everything they need to onboard repos, hold
-        living project specs, claim tasks atomically, and leave notes — without
-        committing <code>.mcp.json</code>, <code>.tuhdoo</code>, or floating
-        planning files.
-      </p>
-      <div class="card-grid">
-        <div class="card">
-          <h3><span class="step">1</span>Auto-onboard</h3>
-          <p>
-            Pass any local repository or linked Git worktree path. tuhdoo
-            resolves the primary repo via <code>--git-common-dir</code>, fetches
-            any existing remote backlog, and attaches automatically.
-          </p>
-        </div>
-        <div class="card">
-          <h3><span class="step">2</span>Plan in Epics</h3>
-          <p>
-            Store full Markdown specs and chronological decision notes directly
-            on first-class Epics (<code>upsert_epic</code>,
-            <code>get_epic</code>), and link tasks with <code>blocked_by</code>
-            dependencies.
-          </p>
-        </div>
-        <div class="card">
-          <h3><span class="step">3</span>Claim atomically</h3>
-          <p>
-            <code>update_task</code> enforces compare-and-set guards
-            (<code>expected_status</code>, <code>expected_active_agent</code>)
-            inside the daemon so parallel agents never double-claim work.
-          </p>
-        </div>
-        <div class="card">
-          <h3><span class="step">4</span>Record &amp; sync</h3>
-          <p>
-            Notes checkpoint progress, PR links, and human decisions. Writes
-            commit locally in milliseconds and push to your remote in the
-            background after a short debounce.
-          </p>
+      <div class="app-stage">
+        <div class="app-chrome">
+          <div class="chrome-bar">
+            <div class="chrome-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="chrome-url">localhost:7420/now</span>
+            <span class="chrome-spacer" aria-hidden="true"></span>
+          </div>
+          <picture>
+            <source
+              srcset="/screenshots/now-dark.webp"
+              media="(prefers-color-scheme: dark)"
+              type="image/webp"
+            />
+            <img
+              src="/screenshots/now-light.webp"
+              width="1440"
+              height="900"
+              alt="tuhdoo Now view showing active coding agents, a blocked task waiting on a reply, upcoming work, and the triage inbox."
+              loading="eager"
+              decoding="async"
+              fetchpriority="high"
+            />
+          </picture>
         </div>
       </div>
     </section>
 
     <section class="section">
-      <h2>A calm Web App over localhost or Tailscale</h2>
-      <p>
-        The single Rust binary embeds a responsive Web App with live
-        Server-Sent Events across every open tab. Start in <strong>Now</strong>
-        to monitor live agents and reply to blocked tasks, clear your
-        <strong>Inbox</strong> with a keyboard triage stack, switch between
-        <strong>Active</strong> board and grouped list views, drill into
-        <strong>Epics</strong> with living Markdown specs, and inspect tasks in
-        a resizable split pane or full page with full keyboard navigation
-        (<code>⌘K</code>, <code>C</code>, <code>/</code>,
-        <code>J</code>/<code>K</code>, <code>S</code>/<code>P</code>/<code>E</code>/<code>L</code>,
-        <code>?</code>). Customize color packs, fonts, density, and per-repo
-        identity colors — and run <code>tailscale serve</code> to triage from
-        your laptop, tablet, or phone over private HTTPS.
+      <h2>See what every agent is doing.</h2>
+      <p class="section-sub">
+        Triage your inbox, inspect live agent notes, and unblock questions from
+        your desk or phone.
       </p>
-    </section>
+      <div class="bento">
+        <div class="bento-card bento-card-desktop">
+          <div class="bento-label">
+            <span>Board &amp; task detail</span>
+            <span class="bento-meta">Desktop</span>
+          </div>
+          <div class="bento-shot">
+            <picture>
+              <source
+                srcset="/screenshots/active-dark.webp"
+                media="(prefers-color-scheme: dark)"
+                type="image/webp"
+              />
+              <img
+                src="/screenshots/active-light.webp"
+                width="1440"
+                height="900"
+                alt="tuhdoo Active board alongside a split task detail pane with live agent notes and acceptance criteria."
+                loading="lazy"
+                decoding="async"
+              />
+            </picture>
+          </div>
+        </div>
 
-    <section class="section">
-      <h2>Zero friction, zero lock-in</h2>
-      <div class="card-grid">
-        <div class="card">
-          <h3>One ~7 MB daemon</h3>
-          <p>
-            Install once with <code>tuhdoo service install</code>
-            (<code>launchd</code> on macOS, <code>systemd --user</code> on
-            Linux). One daemon manages every repo instead of spawning a daemon
-            and MCP shim per project.
-          </p>
-        </div>
-        <div class="card">
-          <h3>Private ledger mapping</h3>
-          <p>
-            Keep a public repository's roadmap private by mapping it to a
-            separate private Git remote in daemon config — zero files committed
-            to the public repo.
-          </p>
-        </div>
-        <div class="card">
-          <h3>Leaves no trace</h3>
-          <p>
-            No Git hooks, no dirty worktrees, no commits on code branches, and
-            no vendor database. Uninstall the service and delete one hidden ref
-            if you ever walk away.
-          </p>
+        <div class="bento-card bento-card-mobile">
+          <div class="bento-label">
+            <span>Over Tailscale</span>
+            <span class="bento-meta">Mobile</span>
+          </div>
+          <div class="phone-bezel">
+            <picture>
+              <source
+                srcset="/screenshots/mobile-now-dark.webp"
+                media="(prefers-color-scheme: dark)"
+                type="image/webp"
+              />
+              <img
+                src="/screenshots/mobile-now-light.webp"
+                width="390"
+                height="820"
+                alt="tuhdoo Now view on a phone screen over Tailscale showing blocked questions and live agents."
+                loading="lazy"
+                decoding="async"
+              />
+            </picture>
+          </div>
         </div>
       </div>
     </section>
 
     <section class="section">
-      <h2>Read the docs</h2>
-      <p>
-        Set up the daemon, connect your agent harnesses once globally, or learn
-        how <code>refs/tuhdoo/data</code> merges offline edits cleanly.
-      </p>
-      <p>
-        <a class="button" href="/docs">Docs: getting started, MCP workflow, Tailscale, storage →</a>
-      </p>
+      <div class="split-grid">
+        <div>
+          <h2>
+            Backed by Git.<br /> Zero repo clutter.
+          </h2>
+          <p class="section-sub">
+            Tasks sync inside a hidden Git ref — no folders in your checkout, no
+            stray branches in your PRs, no accounts.
+          </p>
+        </div>
+
+        <div class="terminal">
+          <div class="chrome-bar">
+            <div class="chrome-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="chrome-url">terminal</span>
+            <span class="chrome-spacer" aria-hidden="true"></span>
+          </div>
+          <pre
+            class="term-body"
+          ><code><span class="t-prompt">$</span> claude mcp add --transport http --scope user \
+    tuhdoo http://127.0.0.1:7420/mcp
+<span class="t-dim">✓ added global MCP endpoint</span>
+
+<span class="t-prompt">$</span> git status -s &amp;&amp; git branch -a
+<span class="t-dim">* main   (working tree clean)</span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="Highlights">
+      <div class="pillars">
+        <div class="pillar">
+          <h2>One small install</h2>
+          <p>
+            Single local binary. Works offline, starts in milliseconds, no cloud
+            account.
+          </p>
+        </div>
+        <div class="pillar">
+          <h2>Connect once</h2>
+          <p>
+            Add one MCP URL to Claude Code, Codex, or Cursor — every repo works
+            automatically.
+          </p>
+        </div>
+        <div class="pillar">
+          <h2>Private for public repos</h2>
+          <p>
+            Point any open-source repo&apos;s tasks at a private Git remote in
+            one command.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="cta-band" aria-label="Get started">
+      <h2>Up and running in a minute.</h2>
+      <div class="cta-links">
+        <a class="button" href="/docs">Read the docs</a>
+        <a class="button-ghost" href={REPO_URL} rel="noopener">GitHub</a>
+      </div>
     </section>
   </main>
 </Base>
