@@ -339,9 +339,13 @@ describe("getShortcutModalSections", () => {
     expect(fullTask.otherViews.map((g) => g.id)).not.toContain("task-detail");
   });
 
-  it("adapts Anywhere C shortcut when no repos are attached and documents ? toggle", () => {
+  it("adapts Anywhere C shortcut when no repos are attached and documents ? toggle and Repo Dock", () => {
     const noRepos = getShortcutModalSections({ view: "now", hasRepos: false });
     expect(noRepos.anywhere.rows).toContainEqual({ label: "Attach repository", keys: "C" });
+    expect(noRepos.anywhere.rows).toContainEqual({
+      label: "Switch repository",
+      keys: "⌥← / ⌥→ or \\",
+    });
     expect(noRepos.anywhere.rows).toContainEqual({ label: "Show or close shortcuts", keys: "?" });
   });
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { BASE_PATH, epicRouteFor, formatRoute, parseRoute, type NavigableRoute } from "./router";
+import {
+  BASE_PATH,
+  epicRouteFor,
+  formatRoute,
+  parseRoute,
+  resolveRouteForScopeChange,
+  type AppRoute,
+  type NavigableRoute,
+} from "./router";
 
 const BASES = ["", "/next"] as const;
 
@@ -169,5 +177,157 @@ describe("router", () => {
     expect(
       epicRouteFor({ repo_id: "seed-repo", id: "01EPIC", display_id: null }),
     ).toEqual({ kind: "epic", id: "01EPIC", repo: "seed-repo" });
+  });
+});
+
+describe("resolveRouteForScopeChange", () => {
+  it("preserves collection views without changing route when no explicit ?repo= is set", () => {
+    const views: AppRoute[] = [
+      { kind: "now" },
+      { kind: "inbox", view: "list" },
+      { kind: "active", layout: "board", q: "auth" },
+      { kind: "epics", status: "active" },
+      { kind: "hold" },
+      { kind: "done" },
+      { kind: "settings", section: "repos" },
+    ];
+    for (const route of views) {
+      expect(resolveRouteForScopeChange({ route, nextScope: "beta" })).toEqual({
+        nextRoute: null,
+      });
+    }
+  });
+
+  it("updates ?repo= in place on collection views when an explicit repo query param was set", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "inbox", repo: "alpha", view: "list" },
+        nextScope: "beta",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "inbox", repo: "beta", view: "list" },
+      replace: true,
+    });
+  });
+
+  it("closes a task split pane from another repo back to its background collection view", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "beta",
+        backgroundUrl: "/inbox?view=list",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "inbox", view: "list" },
+    });
+
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "beta",
+        backgroundUrl: "/now?repo=alpha",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "now", repo: "beta" },
+    });
+  });
+
+  it("falls back to /epics when closing a split pane opened over an epic from another repo", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "beta",
+        backgroundUrl: "/epics/alpha/ALP-E1",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "epics" },
+    });
+  });
+
+  it("keeps an open task split pane when switching to All repos or the task's own repo", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "all",
+        backgroundUrl: "/now",
+      }),
+    ).toEqual({
+      nextRoute: null,
+    });
+
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "all",
+        backgroundUrl: "/now?repo=alpha",
+      }),
+    ).toEqual({
+      nextRoute: null,
+      nextBackgroundUrl: "/now?repo=all",
+    });
+  });
+
+  it("falls back to /active from a full-page task route or split pane without background when switching to another repo", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: true },
+        nextScope: "beta",
+        backgroundUrl: "/inbox",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "active" },
+    });
+
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "task", repo: "alpha", displayId: "ALP-1", full: false },
+        nextScope: "beta",
+        backgroundUrl: null,
+      }),
+    ).toEqual({
+      nextRoute: { kind: "active" },
+    });
+  });
+
+  it("falls back to /epics from an epic detail route belonging to another repo, but stays when switching to All repos", () => {
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "epic", repo: "alpha", displayId: "ALP-E1" },
+        nextScope: "beta",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "epics" },
+    });
+
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "epic", id: "01EPIC" },
+        nextScope: "beta",
+        activeEpicRepoId: "alpha",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "epics" },
+    });
+
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "epic", repo: "alpha", displayId: "ALP-E1" },
+        nextScope: "all",
+      }),
+    ).toEqual({
+      nextRoute: null,
+    });
+
+    // Legacy /epics/:id?repo=all treats "all" as a filter, not an owning repo
+    expect(
+      resolveRouteForScopeChange({
+        route: { kind: "epic", id: "01EPIC", repo: "all" },
+        nextScope: "alpha",
+        activeEpicRepoId: "alpha",
+      }),
+    ).toEqual({
+      nextRoute: { kind: "epic", id: "01EPIC", repo: "alpha" },
+      replace: true,
+    });
   });
 });
