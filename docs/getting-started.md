@@ -1,53 +1,100 @@
 ---
 title: Getting started
-description: Install the single tuhdoo Rust binary, start the user-level daemon service, and register one global MCP endpoint across all your repositories.
+description: Install the tuhdoo binary, start the background daemon, and connect Claude Code, Codex, Cursor, or any MCP client globally.
 ---
 
 # Getting started
 
-Getting tuhdoo running takes three one-time steps. There is no per-repo `init`, no `.mcp.json` to commit into every project, and no visible branch to configure on GitHub.
+Set tuhdoo up once on your machine. There is no per-repo `init` step and no config file to commit into your projects.
 
 ## 1. Install the binary
 
-Build from source (requires Rust and `pnpm`):
+### Prebuilt binary (recommended)
+
+Prebuilt tarballs are published on [GitHub Releases](https://github.com/brandonbews/tuhdoo/releases) alongside `checksums.txt`:
+
+| Platform | Archive |
+|---|---|
+| macOS (Apple Silicon) | `tuhdoo_<version>_darwin_arm64.tar.gz` |
+| macOS (Intel) | `tuhdoo_<version>_darwin_amd64.tar.gz` |
+| Linux (`x86_64`) | `tuhdoo_<version>_linux_amd64.tar.gz` |
+| Linux (`arm64`) | `tuhdoo_<version>_linux_arm64.tar.gz` |
+
+Pick the latest tag from Releases, set `OS` (`darwin` or `linux`) and `ARCH` (`arm64` or `amd64`), and install the binary onto your `PATH`:
+
+```sh
+VERSION=v1.0.0-beta.1
+OS=darwin   # or linux
+ARCH=arm64  # or amd64
+
+curl -fsSL "https://github.com/brandonbews/tuhdoo/releases/download/${VERSION}/tuhdoo_${VERSION}_${OS}_${ARCH}.tar.gz" \
+  | tar -xz -C /tmp
+mkdir -p ~/.local/bin
+install -m 755 /tmp/tuhdoo ~/.local/bin/tuhdoo
+rm -f /tmp/tuhdoo
+```
+
+Make sure `~/.local/bin` is on your `PATH`.
+
+### Build from source
+
+Requires Rust (`cargo`) and `pnpm`:
 
 ```sh
 git clone https://github.com/brandonbews/tuhdoo
 cd tuhdoo
 pnpm --dir web install
 make release
+mkdir -p ~/.local/bin
 install -m 755 bin/tuhdoo ~/.local/bin/tuhdoo
 ```
 
-Confirm the install:
+## 2. Start the daemon
 
-```sh
-tuhdoo info
-```
-
-## 2. Start the user-level daemon
-
-Install tuhdoo as a background service (`launchd` on macOS, `systemd --user` on Linux) so one daemon manages all of your repositories automatically:
+Install tuhdoo as a user-level background service (`launchd` on macOS, `systemd --user` on Linux):
 
 ```sh
 tuhdoo service install
 ```
 
-Or run it in the foreground while testing:
+To run in the foreground instead (useful while testing):
 
 ```sh
 tuhdoo serve
 ```
 
-By default the daemon binds to loopback (`127.0.0.1:7420`), uses under ~10 MB of RAM idle, and serves:
+By default the daemon binds to `127.0.0.1:7420` and serves:
 
 - **Web App:** `http://127.0.0.1:7420`
 - **Streamable HTTP MCP:** `http://127.0.0.1:7420/mcp`
 - **REST & SSE API:** `http://127.0.0.1:7420/api/v1`
 
-## 3. Connect your agents once globally
+## 3. Connect your agents
 
-Point your agent harness at the single global Streamable HTTP MCP URL:
+Configure the single global MCP URL once for whichever harness you use.
+
+### Claude Code
+
+```sh
+claude mcp add --transport http --scope user tuhdoo http://127.0.0.1:7420/mcp
+```
+
+### Codex
+
+```sh
+codex mcp add tuhdoo --url http://127.0.0.1:7420/mcp
+```
+
+Or add it directly to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tuhdoo]
+url = "http://127.0.0.1:7420/mcp"
+```
+
+### Cursor and generic JSON clients
+
+Add to `~/.cursor/mcp.json` (or your client's global MCP JSON config):
 
 ```json
 {
@@ -59,7 +106,9 @@ Point your agent harness at the single global Streamable HTTP MCP URL:
 }
 ```
 
-For harnesses that only speak stdio MCP, point them at the built-in proxy subcommand instead (it forwards to the same single daemon):
+### Stdio-only clients
+
+If a client does not support Streamable HTTP MCP yet, use the built-in stdio proxy — it talks to the same running daemon:
 
 ```json
 {
@@ -72,16 +121,26 @@ For harnesses that only speak stdio MCP, point them at the built-in proxy subcom
 }
 ```
 
-## 4. Onboarding any repository
+## 4. Verify it works
 
-You do not need to run an init command per project:
-
-- **Via agents (automatic):** The first time an agent calls any MCP tool passing a repository path (or linked worktree path), tuhdoo discovers the primary Git repository, registers it in daemon config, fetches any existing `refs/tuhdoo/data` from `origin`, and starts tracking it.
-- **Via terminal:** Run `tuhdoo open` or `tuhdoo add "First task"` inside any Git repo to attach it immediately.
-- **Private ledger for a public repo:** If you want a public repository's tasks to live in a separate private repo's hidden ref, map it once in the daemon (zero committed files):
+Check that the binary and daemon are healthy:
 
 ```sh
-tuhdoo repo map https://github.com/you/private-ledger.git
+curl -fsS http://127.0.0.1:7420/api/v1/health && echo
+tuhdoo info
 ```
 
-Agents can also do this directly through the `manage_repo` MCP tool. See [Agent workflow & MCP](agent-workflow.md).
+You should see `{"data_ref":"refs/tuhdoo/data","ok":true,...}` followed by your local config and cache paths.
+
+## 5. Attach your first repo
+
+From inside any local Git repository:
+
+```sh
+tuhdoo add "Set up first task"
+tuhdoo open
+```
+
+You can also let an agent attach a repo with `manage_repo(action: "attach")` — and any MCP write call (`create_task`, `upsert_epic`, `update_task`, `add_note`) auto-attaches an unregistered local Git repo on first write.
+
+Want to keep a public repository's tasks in a separate private repo? See [Private-ledger redirects](storage-and-sync.md#private-ledger-redirects). Ready to put agents to work? Continue to [Agent workflow & MCP](agent-workflow.md).

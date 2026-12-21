@@ -1,56 +1,69 @@
 ---
 title: Hidden ref & sync
-description: How tuhdoo stores per-entity HLC JSON inside hidden refs/tuhdoo/data without worktrees, merges offline edits automatically, and indexes locally in SQLite.
+description: How tuhdoo stores tasks and epics in refs/tuhdoo/data without worktrees, merges offline edits per field, caches locally in SQLite, and maps private ledgers.
 ---
 
 # Hidden ref & sync
 
-tuhdoo keeps your coordination data inside the Git repository it plans, while keeping GitHub and your working checkout completely clean.
+tuhdoo keeps your tasks and epics inside the Git repository they belong to while leaving your code branches, working tree, and GitHub UI untouched.
 
 ## Why `refs/tuhdoo/data`
 
-Instead of a regular branch under `refs/heads/*`, tuhdoo commits into a custom Git ref namespace: **`refs/tuhdoo/data`**.
+Instead of creating a visible branch under `refs/heads/*`, tuhdoo commits to a custom ref: **`refs/tuhdoo/data`**.
 
-- **Invisible on GitHub:** Does not appear in the branch dropdown or `git branch -a`.
-- **Zero CI or preview noise:** Never triggers push-to-branch GitHub Actions, Vercel/Netlify preview builds, or branch-protection rules.
-- **Zero worktrees:** Every read and write operates directly on Git blobs, trees, and commits in `.git/objects` (`git cat-file --batch`, `hash-object`, `mktree`, `commit-tree`, `update-ref`). Your checked-out files and index are never touched.
-- **Automatic credential inheritance:** Remote `fetch` and `push` use your system `git` binary, so SSH keys, macOS Keychain, `gh` credential helpers, and `.gitconfig` rules work with zero extra setup.
+- **Invisible on GitHub:** Never shows up in the branch dropdown or `git branch -a`.
+- **No CI or preview noise:** Pushing to a custom ref does not trigger branch-based GitHub Actions, preview deployments, or branch protection rules.
+- **No worktrees:** Reads and writes go straight to `.git/objects`, so your checked-out files and Git index are never modified.
+- **Reuses your Git credentials:** Fetches and pushes run through your system `git` binary, inheriting SSH keys, macOS Keychain, `gh` credential helpers, and `.gitconfig` rules automatically.
 
-## Object layout inside the ref
+## Layout inside the ref
 
 ```text
-meta.json                  # { schema_version: 1, prefix: "TUH", next_seq: 15, next_epic_seq: 3, color: { ... }, labels: { ... } }
-epics/<ulid>.json          # Per-field HLC-stamped JSON (includes seq & display_id, e.g. TUH-E1)
-tasks/<ulid>.json          # Per-field HLC-stamped JSON (includes seq & display_id, e.g. TUH-14)
-notes/<entity_ulid>.jsonl  # Append-only JSONL, merged by note ID set-union
+meta.json                  # Repo prefix, sequence counters, repo color, and label catalog
+epics/<ulid>.json          # Per-field HLC-stamped epic record (includes display_id, e.g. APP-E1)
+tasks/<ulid>.json          # Per-field HLC-stamped task record (includes display_id, e.g. APP-12)
+notes/<entity_ulid>.jsonl  # Append-only JSONL notes, merged by note ID set-union
 ```
 
-Every entity has a stable ULID primary key (`id`); tasks carry a human-friendly sequential display ID (`TUH-14`) and epics carry a distinct sequential display ID (`TUH-E1`). Existing epics written by older versions without `seq` / `display_id` are backfilled deterministically in `(created_at, id)` order.
+Every task and epic has a stable ULID primary key (`id`) plus a short sequential display ID (`APP-12` for tasks, `APP-E1` for epics).
 
-When syncing a repository across multiple machines, upgrade every machine before setting `meta.json` `color` or relying on persisted epic display IDs — older binaries ignore unknown fields in `meta.json` and `epics/<ulid>.json` and will drop them on their next write.
+## Offline sync and merging
 
-## Conflict-free offline merging
+Local writes commit immediately to `refs/tuhdoo/data` and update the local SQLite cache in milliseconds. A background worker batches rapid edits and pushes after a ~2.5 s quiet window, backing off automatically when you are offline.
 
-Local writes commit immediately to `refs/tuhdoo/data` and update the local SQLite cache in milliseconds, while a background worker coalesces rapid edits and pushes after a ~2.5 s quiet window (with exponential backoff if offline).
+When two machines edit offline and diverge:
 
-If two machines edit offline and diverge:
+1. The daemon fetches `refs/tuhdoo/remote`, finds the common ancestor, and runs a deterministic 3-way merge.
+2. **Per-field LWW with Hybrid Logical Clocks (HLC):** Edits to different fields on the same task (such as status on one machine and priority on another) both survive. Collisions on the same field pick the higher `(wall_ms, logical, node)` deterministically.
+3. **No silent description overwrites:** If two offline machines rewrite the same description from the same ancestor, the newer HLC wins and the overwritten text is saved automatically as a note.
+4. **Display-ID collision recovery:** If two offline machines allocate the same display ID for different entities, the earlier ULID keeps it and the newer one is deterministically renumbered. ULID references never break.
+5. **Append-only notes:** Notes merge by ID set-union and sort chronologically.
 
-1. The daemon fetches `refs/tuhdoo/remote`, finds the common ancestor via `git merge-base`, and runs a deterministic 3-way merge.
-2. **Per-field LWW via Hybrid Logical Clocks (HLC):** Independent field edits on the same task (for example status on one machine, priority on another) both survive. Same-field collisions pick the higher `(wall_ms, logical, node)` deterministically.
-3. **No silent description loss:** If two offline replicas concurrently rewrite the same description relative to the common ancestor, the newer HLC wins and the overwritten text is automatically preserved as a deterministic note.
-4. **Display-ID collision recovery:** If two offline machines both mint `TUH-14` for different tasks (or `TUH-E1` for different epics), the earlier-created ULID keeps the original ID and the later one is deterministically renumbered to `next_seq` / `next_epic_seq` (ULID links never break).
-5. **Notes set-union:** Append-only notes merge by ID without conflict and sort chronologically.
+## Disposable SQLite cache
 
-## Disposable SQLite read cache
-
-For instant filtering, epic progress counts, multi-repo views, and full-text search (FTS5 across titles, descriptions, display IDs, labels, and notes), the daemon maintains a local WAL-mode SQLite index (`cache.db`). It is strictly a cache: delete it anytime and tuhdoo rebuilds it cleanly from `refs/tuhdoo/data` on startup.
+The daemon maintains a local WAL-mode SQLite index (`cache.db`) with FTS5 full-text search across titles, descriptions, display IDs, labels, and notes. It is strictly a read cache: stop the daemon, delete `cache.db` (plus any `cache.db-wal` / `cache.db-shm` files next to it), and restart anytime to rebuild it cleanly from `refs/tuhdoo/data`.
 
 ## Private-ledger redirects
 
-Public repositories do not need to carry their internal roadmap on their public remote. Map a repository in the daemon to any separate private Git remote:
+If you want to track work for a public repository without storing tasks on its public remote, map the repository to a separate private Git remote:
 
 ```sh
 tuhdoo repo map https://github.com/you/private-ledger.git
 ```
 
-tuhdoo maintains a lightweight bare mirror under its local data directory and syncs only `refs/tuhdoo/data` with that private remote — zero files are committed to the public repository.
+tuhdoo keeps a lightweight bare mirror under its local data directory and syncs only `refs/tuhdoo/data` with that private remote. Nothing is committed to the public repository. Run `tuhdoo repo unmap` to revert to the repository's own ref, or manage mappings from MCP with `manage_repo`.
+
+## Inspecting and debugging the ref
+
+Because `refs/tuhdoo/data` is a standard Git ref, you can inspect it with normal Git commands:
+
+```sh
+# List files stored in the hidden ref
+git ls-tree -r --name-only refs/tuhdoo/data
+
+# View recent sync commits
+git log --oneline -n 5 refs/tuhdoo/data
+
+# Force an immediate fetch/merge/push and surface any remote error
+tuhdoo repo sync
+```
