@@ -13,7 +13,7 @@ export const SITE_TITLE =
   "tuhdoo: local-first task tracker & MCP daemon backed by Git";
 
 export const SITE_DESCRIPTION =
-  "One lightweight Rust daemon, one global MCP endpoint, an optional embedded Web App, and hidden Git ref storage (refs/tuhdoo/data) that syncs over the remote you already have — no vendor, no accounts, no repo clutter.";
+  "Tasks for you and your coding agents, synced through a hidden Git ref. One local daemon, one global MCP endpoint, and an embedded Web App — zero repo clutter.";
 
 export const REPO_URL = "https://github.com/brandonbews/tuhdoo";
 

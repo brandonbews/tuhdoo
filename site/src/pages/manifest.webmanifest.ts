@@ -1,12 +1,12 @@
 // Web app manifest, served at /manifest.webmanifest. The PNG renditions in
 // public/ are rasterized from the brand mark (public/icon.svg).
 import type { APIRoute } from "astro";
+import { SITE_DESCRIPTION } from "../lib/site";
 
 const manifest = {
   name: "tuhdoo: local-first task tracker & MCP daemon",
   short_name: "tuhdoo",
-  description:
-    "One lightweight Rust daemon, one global MCP endpoint, an optional embedded Web App, and hidden Git ref storage (refs/tuhdoo/data) synced over the remote you already have.",
+  description: SITE_DESCRIPTION,
   start_url: "/",
   display: "minimal-ui",
   // Manifest colors cannot vary by color scheme; these are the light-theme

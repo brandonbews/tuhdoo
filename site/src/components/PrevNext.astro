@@ -12,15 +12,15 @@ const { prev, next } = prevNext(Astro.props.entry);
   (prev || next) && (
     <nav class="prev-next" aria-label="Docs pages">
       {prev && (
-        <a href={routeFor(prev)} class="prev">
+        <a href={routeFor(prev)} class="prev-next-card prev">
           <span class="direction">← Previous</span>
-          <span>{prev.title}</span>
+          <span class="prev-next-title">{prev.title}</span>
         </a>
       )}
       {next && (
-        <a href={routeFor(next)} class="next">
+        <a href={routeFor(next)} class="prev-next-card next">
           <span class="direction">Next →</span>
-          <span>{next.title}</span>
+          <span class="prev-next-title">{next.title}</span>
         </a>
       )}
     </nav>

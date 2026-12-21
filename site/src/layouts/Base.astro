@@ -20,12 +20,18 @@ const { head } = Astro.props;
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    {/* Sora's Latin subset, used by every heading (fonts in global.css). */}
-    <link rel="preload" href="/fonts/sora-latin.woff2" as="font" type="font/woff2" crossorigin />
+    {/* Plus Jakarta Sans Latin variable font, used by headings (global.css). */}
+    <link
+      rel="preload"
+      href="/fonts/plus-jakarta-sans-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     {head.noindex && <meta name="robots" content="noindex" />}
     {/* Browser chrome color, matched to --color-bg in each theme. */}
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#060806" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#060907" media="(prefers-color-scheme: dark)" />
     <title>{head.title}</title>
     <meta name="description" content={head.description} />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -76,13 +82,14 @@ const { head } = Astro.props;
         <nav aria-label="Site">
           <a href="/docs">Docs</a>
           <a href={REPO_URL} rel="noopener">GitHub</a>
+          <a class="nav-pill" href="/docs/getting-started">Get started</a>
         </nav>
       </div>
     </header>
     <slot />
     <footer class="site-footer">
       <div class="site-footer-inner">
-        <span>tuhdoo: coordination over git, nothing else.</span>
+        <span>tuhdoo — local-first task tracking over Git.</span>
         <a href={REPO_URL} rel="noopener">github.com/brandonbews/tuhdoo</a>
       </div>
     </footer>

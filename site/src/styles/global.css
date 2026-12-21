@@ -1,45 +1,24 @@
-/* tuhdoo site — plain CSS: design tokens as custom properties, light + dark
- * via prefers-color-scheme, and semantic component classes. No reset: the
- * component classes and the rendered markdown under `.doc` rely on UA
- * default styles (list markers, paragraph/heading margins).
+/* tuhdoo site — plain CSS: Signal design tokens as custom properties, light +
+ * dark via prefers-color-scheme, and semantic component classes. No reset:
+ * rendered markdown under `.doc` relies on UA defaults for list markers and
+ * rhythm while component classes style the shell, landing page, and docs.
  *
- * Identity: every color below derives from the brand mark
- * (public/brand/tuhdoo-lockup-dark.svg) — emerald stops #87ffbc / #24db7a /
- * #087c42, wordmark #f4f7f2, designed against dark obsidian surfaces. The logo
- * carries the richness; the site stays quiet around it: flat surfaces, one
- * accent family, no gradients outside the mark itself.
+ * Strict CSP (`style-src 'self'`): all styles live in this stylesheet, with
+ * zero inline `style` attributes and zero `<style>` tags in any page.
  */
 
-/* Cascade layers: a rule in `components` always beats a rule in `base`,
- * whatever their selectors' specificity (e.g. `.skip-link` keeps its color
- * over `a:hover`). Rules outside any layer (the tokens and fonts below)
- * would beat both, but they only define custom properties and @font-face. */
 @layer base, components;
 
-/* Sora, self-hosted (public/fonts/, SIL Open Font License — OFL.txt there):
- * the variable font, weights 100–800, split by Google Fonts into a Latin and
- * a Latin Extended file; the browser fetches a file only when the page uses
- * a character in its unicode-range. The Latin file is preloaded in
- * Base.astro. "Sora Fallback" is Arial scaled to Sora's metrics, so text
- * barely shifts while Sora loads (font-display: swap). */
+/* Plus Jakarta Sans, self-hosted (public/fonts/, SIL Open Font License —
+ * OFL.txt beside the font): variable font, weights 200–800, Latin subset
+ * preloaded in Base.astro. "Plus Jakarta Sans Fallback" scales Arial to match
+ * Plus Jakarta Sans metrics so headings stay steady while the font loads. */
 @font-face {
-  font-family: Sora;
+  font-family: "Plus Jakarta Sans";
   font-style: normal;
-  font-weight: 100 800;
+  font-weight: 200 800;
   font-display: swap;
-  src: url("/fonts/sora-latin-ext.woff2") format("woff2");
-  unicode-range:
-    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
-    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020,
-    U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-
-@font-face {
-  font-family: Sora;
-  font-style: normal;
-  font-weight: 100 800;
-  font-display: swap;
-  src: url("/fonts/sora-latin.woff2") format("woff2");
+  src: url("/fonts/plus-jakarta-sans-latin.woff2") format("woff2");
   unicode-range:
     U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
     U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
@@ -47,69 +26,144 @@
 }
 
 @font-face {
-  font-family: "Sora Fallback";
+  font-family: "Plus Jakarta Sans Fallback";
   src: local("Arial");
-  ascent-override: 85.29%;
-  descent-override: 25.5%;
+  ascent-override: 96.44%;
+  descent-override: 24.11%;
   line-gap-override: 0%;
-  size-adjust: 113.73%;
+  size-adjust: 104.52%;
 }
 
-/* Design tokens. Light values live on :root; dark mode overrides the same
- * custom properties below, so every component class flips automatically.
+/* Signal design tokens. Light values live on :root; Signal Dark overrides the
+ * same custom properties under prefers-color-scheme: dark.
  *
- * Contrast (WCAG AA, computed): every fg/bg and accent/bg pair used for text
- * here clears 4.5:1 in both themes.
- * Light: fg 18.1:1, fg-muted 6.2:1 (5.8:1 on raised), accent 5.4:1 (5.0:1 on
- * raised), white-on-accent-fill 5.4:1. Dark: fg 18.6:1, fg-muted 9.3:1,
- * accent 12.4:1, fill-contrast-on-accent-fill 11.5:1. */
+ * Contrast (WCAG AA >= 4.5:1, computed):
+ * Light (#ffffff bg, #f5f8f5 raised, #f1f5f1 code, #edf2ed chrome,
+ *        #ebf4f0 accent-soft blended on bg):
+ *   fg #141a15         on bg 17.67:1, raised 16.52:1, code 16.05:1
+ *   fg-strong #0d120e  on bg 18.92:1
+ *   fg-muted #525e54   on bg 6.80:1, raised 6.36:1, code 6.18:1, chrome 6.00:1
+ *   accent #0a7a44     on bg 5.41:1, raised 5.06:1, code 4.92:1, accent-soft 4.83:1
+ *   accent-strong #065c32 on bg 8.12:1, accent-soft 7.25:1
+ *   accent-fill-contrast #ffffff on accent-fill #0a7a44 5.41:1,
+ *                                on accent-fill-hover #076638 7.08:1
+ *   selection fg-strong #0d120e on #c6f2d8 15.40:1
+ *
+ * Dark (#060907 bg, #0b100d raised, #0a0e0c code, #101512 chrome,
+ *       #0a2014 accent-soft blended on bg):
+ *   fg #edf2ee         on bg 17.66:1, raised 16.94:1, code 17.15:1
+ *   fg-strong #f4f7f2  on bg 18.51:1
+ *   fg-muted #96a699   on bg 7.82:1, raised 7.50:1, code 7.60:1, chrome 7.22:1
+ *   accent #35e87c     on bg 12.37:1, raised 11.87:1, code 12.01:1, accent-soft 10.56:1
+ *   accent-strong #7cf8ad on bg 15.13:1
+ *   accent-fill-contrast #04190c on accent-fill #26dc7b 10.10:1,
+ *                                on accent-fill-hover #3be889 11.39:1
+ *   selection fg-strong #f4f7f2 on #14532d 8.43:1
+ */
 :root {
-  /* Neutrals: green-cast, from the wordmark fill #f4f7f2 (which doubles as
-   * the light raised surface) and near-black anchored to the fg hue. */
-  --color-bg: #ffffff;
-  --color-bg-raised: #f4f7f2;
-  --color-bg-code: #f1f5f0;
-  --color-fg: #131712;
-  --color-fg-muted: #5a635a;
-  --color-border: #e1e6e0;
+  color-scheme: light dark;
 
-  /* Accent family: the mark's emerald, deepened in light mode so link text
-   * clears WCAG AA on white. */
+  --color-bg: #ffffff;
+  --color-bg-raised: #f5f8f5;
+  --color-bg-code: #f1f5f1;
+  --color-bg-chrome: #edf2ed;
+  --color-bg-header: rgba(255, 255, 255, 0.88);
+
+  --color-fg: #141a15;
+  --color-fg-strong: #0d120e;
+  --color-fg-muted: #525e54;
+
+  --color-border: #dce3dc;
+  --color-border-subtle: #e9eee9;
+  --color-border-strong: #c8d3c9;
+  --color-dot: #c3cdc4;
+
   --color-accent: #0a7a44;
-  --color-accent-strong: #075c33;
-  --color-accent-fill: #0a7a44; /* button surface */
-  --color-accent-fill-contrast: #ffffff; /* text on button */
+  --color-accent-strong: #065c32;
+  --color-accent-fill: #0a7a44;
+  --color-accent-fill-hover: #076638;
+  --color-accent-fill-contrast: #ffffff;
+  --color-accent-soft: rgba(10, 122, 68, 0.08);
+  --color-accent-border: rgba(10, 122, 68, 0.28);
   --color-selection: #c6f2d8;
+
+  --hero-glow: radial-gradient(
+    ellipse at center,
+    rgba(10, 122, 68, 0.07) 0%,
+    rgba(10, 122, 68, 0.02) 48%,
+    transparent 74%
+  );
+  --stage-bevel: linear-gradient(
+    180deg,
+    rgba(10, 122, 68, 0.24) 0%,
+    rgba(20, 26, 21, 0.12) 42%,
+    rgba(20, 26, 21, 0.09) 100%
+  );
+  --stage-shadow:
+    0 24px 60px rgba(13, 18, 14, 0.1), 0 4px 16px rgba(13, 18, 14, 0.05);
+  --cta-wash: linear-gradient(
+    180deg,
+    rgba(10, 122, 68, 0.035) 0%,
+    transparent 100%
+  );
 
   --font-mono:
     ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-    sans-serif;
-  /* Sora (@font-face above) for headings only; body copy stays on the system
-   * stack for long-form readability. */
-  --font-heading: Sora, "Sora Fallback", var(--font-sans);
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  --font-heading:
+    "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", var(--font-sans);
 
-  /* Layout widths. prose-col: 42rem ≈ 70–75 characters per line at doc
-   * body size. */
-  --container-site: 72rem;
-  --container-prose-col: 42rem;
+  --container-site: 68rem;
+  --container-prose-col: 41.25rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    /* Seeded from #060806, the surface the mark was designed against. */
-    --color-bg: #060806;
-    --color-bg-raised: #101510;
-    --color-bg-code: #0c110c;
-    --color-fg: #f4f7f2; /* the wordmark fill */
-    --color-fg-muted: #a9b3a7;
-    --color-border: #222a22;
+    --color-bg: #060907;
+    --color-bg-raised: #0b100d;
+    --color-bg-code: #0a0e0c;
+    --color-bg-chrome: #101512;
+    --color-bg-header: rgba(6, 9, 7, 0.86);
+
+    --color-fg: #edf2ee;
+    --color-fg-strong: #f4f7f2;
+    --color-fg-muted: #96a699;
+
+    --color-border: #1d2620;
+    --color-border-subtle: #141b16;
+    --color-border-strong: #2b372f;
+    --color-dot: #2b362e;
+
     --color-accent: #35e87c;
-    --color-accent-strong: #8bffbb;
-    --color-accent-fill: #2fe884;
-    --color-accent-fill-contrast: #04170c;
+    --color-accent-strong: #7cf8ad;
+    --color-accent-fill: #26dc7b;
+    --color-accent-fill-hover: #3be889;
+    --color-accent-fill-contrast: #04190c;
+    --color-accent-soft: rgba(38, 220, 123, 0.11);
+    --color-accent-border: rgba(53, 232, 124, 0.3);
     --color-selection: #14532d;
+
+    --hero-glow: radial-gradient(
+      ellipse at center,
+      rgba(36, 219, 122, 0.13) 0%,
+      rgba(16, 130, 72, 0.035) 48%,
+      transparent 72%
+    );
+    --stage-bevel: linear-gradient(
+      180deg,
+      rgba(110, 245, 168, 0.3) 0%,
+      rgba(255, 255, 255, 0.09) 40%,
+      rgba(255, 255, 255, 0.04) 100%
+    );
+    --stage-shadow:
+      0 28px 72px rgba(0, 0, 0, 0.65), 0 0 40px rgba(36, 219, 122, 0.08);
+    --cta-wash: linear-gradient(
+      180deg,
+      rgba(36, 219, 122, 0.045) 0%,
+      transparent 100%
+    );
   }
 }
 
@@ -120,6 +174,7 @@
 
   html {
     scroll-padding-top: 5rem;
+    overflow-x: clip;
   }
 
   body {
@@ -130,6 +185,7 @@
     font-size: 16px;
     line-height: 1.6;
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
   }
 
   h1,
@@ -139,6 +195,7 @@
   h5,
   h6 {
     font-family: var(--font-heading);
+    color: var(--color-fg-strong);
   }
 
   a {
@@ -158,6 +215,7 @@
 
   ::selection {
     background: var(--color-selection);
+    color: var(--color-fg-strong);
   }
 
   code {
@@ -165,26 +223,24 @@
     font-size: 0.875em;
     background: var(--color-bg-code);
     border: 1px solid var(--color-border);
-    border-radius: 4px;
-    padding: 0.1em 0.35em;
+    border-radius: 5px;
+    padding: 0.1em 0.38em;
   }
 }
 
 @layer components {
   /* ---------- skip link ---------- */
 
-  /* Visually hidden until keyboard-focused; then a small raised chip in the
-   * top-left, above the sticky header. Existing tokens only. */
   .skip-link {
     position: absolute;
     top: 0.5rem;
     left: 0.5rem;
-    z-index: 20;
+    z-index: 30;
     padding: 0.5rem 0.9rem;
     background: var(--color-bg-raised);
     border: 1px solid var(--color-border);
-    border-radius: 6px;
-    color: var(--color-fg);
+    border-radius: 8px;
+    color: var(--color-fg-strong);
     font-size: 0.9rem;
     transform: translateY(calc(-100% - 1rem));
   }
@@ -198,37 +254,37 @@
   .site-header {
     position: sticky;
     top: 0;
-    z-index: 10;
-    background: var(--color-bg);
-    border-bottom: 1px solid var(--color-border);
+    z-index: 20;
+    background: var(--color-bg-header);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--color-border-subtle);
   }
 
   .site-header-inner {
     max-width: var(--container-site);
     margin: 0 auto;
-    padding: 0.65rem 1.25rem;
+    padding: 0.85rem 1.5rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 1rem;
   }
 
-  /* The lockup link. The wordmark rides currentColor; the mark's fills are
-   * theme-switched below (light-tuned gradient by default, the delivered
-   * dark-surface art under prefers-color-scheme: dark). */
   .lockup {
     display: flex;
     align-items: center;
-    color: var(--color-fg);
+    color: var(--color-fg-strong);
+    flex-shrink: 0;
   }
 
   .lockup:hover {
-    color: var(--color-fg);
+    color: var(--color-fg-strong);
     text-decoration: none;
   }
 
   .logo {
     display: block;
-    height: 2.1rem;
+    height: 1.95rem;
     width: auto;
   }
 
@@ -268,149 +324,513 @@
 
   .site-header nav {
     display: flex;
-    gap: 1.25rem;
+    align-items: center;
+    gap: 1.5rem;
   }
 
   .site-header nav a {
     color: var(--color-fg-muted);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .site-header nav a:hover {
-    color: var(--color-fg);
+    color: var(--color-fg-strong);
+    text-decoration: none;
+  }
+
+  .site-header nav a.nav-pill {
+    padding: 0.4rem 0.9rem;
+    border-radius: 999px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-raised);
+    color: var(--color-fg-strong);
+    font-weight: 500;
+    transition: border-color 140ms ease;
+  }
+
+  .site-header nav a.nav-pill:hover {
+    border-color: var(--color-border-strong);
+    color: var(--color-fg-strong);
     text-decoration: none;
   }
 
   .site-footer {
-    border-top: 1px solid var(--color-border);
-    margin-top: 4rem;
+    border-top: 1px solid var(--color-border-subtle);
   }
 
   .site-footer-inner {
     max-width: var(--container-site);
     margin: 0 auto;
-    padding: 1.5rem 1.25rem;
+    padding: 1.5rem;
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem 2rem;
     justify-content: space-between;
     color: var(--color-fg-muted);
+    font-size: 0.875rem;
+  }
+
+  .site-footer-inner a {
+    color: var(--color-fg-muted);
+  }
+
+  .site-footer-inner a:hover {
+    color: var(--color-fg-strong);
+  }
+
+  /* ---------- buttons ---------- */
+
+  .button,
+  .button-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-heading);
     font-size: 0.9rem;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    padding: 0.68rem 1.2rem;
+    border-radius: 9px;
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .button {
+    background: var(--color-accent-fill);
+    color: var(--color-accent-fill-contrast);
+    font-weight: 700;
+    border: 1px solid transparent;
+  }
+
+  .button:hover {
+    background: var(--color-accent-fill-hover);
+    color: var(--color-accent-fill-contrast);
+    text-decoration: none;
+  }
+
+  .button-ghost {
+    background: transparent;
+    color: var(--color-fg-strong);
+    font-weight: 600;
+    border: 1px solid var(--color-border-strong);
+  }
+
+  .button-ghost:hover {
+    background: var(--color-bg-raised);
+    border-color: var(--color-fg-muted);
+    color: var(--color-fg-strong);
+    text-decoration: none;
   }
 
   /* ---------- landing ---------- */
 
   .landing {
+    position: relative;
     max-width: var(--container-site);
     margin: 0 auto;
-    padding: 0 1.25rem;
+    padding: 0 1.5rem;
+  }
+
+  .landing::before {
+    content: "";
+    position: absolute;
+    top: -7rem;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(56rem, 100vw);
+    height: 28rem;
+    background: var(--hero-glow);
+    pointer-events: none;
   }
 
   .hero {
-    padding: 5rem 0 3.5rem;
-    max-width: 52rem;
+    position: relative;
+    padding: 5rem 0 4.5rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .hero.not-found {
+    padding: 7rem 0 8rem;
   }
 
   .hero h1 {
-    font-size: clamp(2rem, 5vw, 3rem);
-    font-weight: 700;
-    line-height: 1.12;
-    margin: 0 0 1.25rem;
-    letter-spacing: -0.025em;
+    font-size: clamp(2.15rem, 5.2vw, 3.65rem);
+    font-weight: 750;
+    line-height: 1.07;
+    letter-spacing: -0.035em;
+    margin: 0 0 1.15rem;
+    max-width: 44rem;
   }
 
   .hero .lede {
-    font-size: 1.2rem;
-    color: var(--color-fg-muted);
     margin: 0 0 2rem;
-    max-width: var(--container-prose-col);
+    font-size: clamp(1rem, 1.55vw, 1.12rem);
+    line-height: 1.5;
+    color: var(--color-fg-muted);
+    max-width: 46rem;
   }
 
   .hero-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.75rem;
     align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-bottom: 3rem;
+    max-width: 100%;
   }
 
-  .button {
-    display: inline-block;
-    background: var(--color-accent-fill);
-    color: var(--color-accent-fill-contrast);
-    font-weight: 600;
-    padding: 0.6rem 1.2rem;
-    border-radius: 6px;
-  }
-
-  .button:hover {
-    background: var(--color-accent-strong);
-    color: var(--color-accent-fill-contrast);
-    text-decoration: none;
-  }
-
-  .install-snippet {
+  .cmd-pill {
+    display: inline-flex;
+    align-items: center;
     font-family: var(--font-mono);
-    font-size: 0.9rem;
+    font-size: 0.84rem;
+    line-height: 1.3;
+    color: var(--color-fg);
     background: var(--color-bg-code);
     border: 1px solid var(--color-border);
-    border-radius: 6px;
-    padding: 0.6rem 1rem;
+    border-radius: 9px;
+    padding: 0.65rem 1rem;
     white-space: nowrap;
     overflow-x: auto;
     max-width: 100%;
   }
 
+  .cmd-prompt {
+    color: var(--color-accent);
+    margin-right: 0.55rem;
+    user-select: none;
+  }
+
+  /* Framed hero screenshot stage */
+  .app-stage {
+    width: 100%;
+    border-radius: 14px;
+    padding: 1px;
+    background: var(--stage-bevel);
+    box-shadow: var(--stage-shadow);
+  }
+
+  .app-chrome {
+    background: var(--color-bg-raised);
+    border-radius: 13px;
+    overflow: hidden;
+  }
+
+  .chrome-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.6rem 0.9rem;
+    background: var(--color-bg-chrome);
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .chrome-dots {
+    display: flex;
+    gap: 0.38rem;
+  }
+
+  .chrome-dots span {
+    width: 0.52rem;
+    height: 0.52rem;
+    border-radius: 50%;
+    background: var(--color-dot);
+    display: block;
+  }
+
+  .chrome-url {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--color-fg-muted);
+    letter-spacing: 0.01em;
+  }
+
+  .chrome-spacer {
+    width: 2.3rem;
+  }
+
+  .app-chrome picture,
+  .bento-shot picture,
+  .phone-bezel picture {
+    display: block;
+  }
+
+  .app-chrome img,
+  .bento-shot img,
+  .phone-bezel img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* Landing sections */
   .section {
-    padding: 2.75rem 0;
-    border-top: 1px solid var(--color-border);
+    position: relative;
+    padding: 4.25rem 0;
+    border-top: 1px solid var(--color-border-subtle);
   }
 
   .section h2 {
-    font-size: 1.55rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    margin: 0 0 1rem;
+    font-size: clamp(1.5rem, 2.8vw, 1.95rem);
+    font-weight: 700;
+    line-height: 1.16;
+    letter-spacing: -0.03em;
+    margin: 0 0 0.65rem;
   }
 
-  .section > p {
-    max-width: var(--container-prose-col);
-  }
-
-  .section .aside {
+  .section-sub {
+    margin: 0;
+    font-size: 1rem;
+    line-height: 1.55;
     color: var(--color-fg-muted);
+    max-width: 46rem;
   }
 
-  .card-grid {
+  /* Section 2: responsive 2-card bento */
+  .bento {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-    gap: 1rem;
-    margin-top: 1.5rem;
+    grid-template-columns: 1.48fr 0.72fr;
+    gap: 1.25rem;
+    margin-top: 2rem;
   }
 
-  .card {
+  .bento-card {
     background: var(--color-bg-raised);
     border: 1px solid var(--color-border);
-    border-radius: 8px;
-    padding: 1.1rem 1.25rem;
+    border-radius: 13px;
+    padding: 1.15rem 1.15rem 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    max-height: 29rem;
   }
 
-  .card h3 {
-    margin: 0 0 0.5rem;
-    font-size: 1.02rem;
+  .bento-label {
+    font-family: var(--font-heading);
+    font-size: 0.92rem;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
+    color: var(--color-fg-strong);
+    margin: 0 0 0.95rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
   }
 
-  .card h3 .step {
-    font-family: var(--font-mono);
-    color: var(--color-accent);
-    margin-right: 0.5rem;
-  }
-
-  .card p {
-    margin: 0;
-    font-size: 0.95rem;
+  .bento-meta {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 500;
     color: var(--color-fg-muted);
+  }
+
+  .bento-shot {
+    border-radius: 9px 9px 0 0;
+    border: 1px solid var(--color-border);
+    border-bottom: none;
+    overflow: hidden;
+  }
+
+  .phone-bezel {
+    width: 84%;
+    margin: 0 auto;
+    border-radius: 22px 22px 0 0;
+    border: 2px solid var(--color-border-strong);
+    border-bottom: none;
+    overflow: hidden;
+    background: var(--color-bg);
+  }
+
+  /* Section 3: split Git proof */
+  .split-grid {
+    display: grid;
+    grid-template-columns: 0.85fr 1.15fr;
+    gap: 2.5rem;
+    align-items: center;
+  }
+
+  .terminal {
+    background: var(--color-bg-code);
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    overflow: hidden;
+    min-width: 0;
+  }
+
+  .term-body {
+    margin: 0;
+    padding: 1.1rem 1.25rem;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.7;
+    color: var(--color-fg);
+    overflow-x: auto;
+  }
+
+  .term-body code {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  .t-prompt {
+    color: var(--color-accent);
+  }
+
+  .t-dim {
+    color: var(--color-fg-muted);
+  }
+
+  /* Section 4: 3 plain-English pillars */
+  .pillars {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.25rem;
+  }
+
+  .pillar h2 {
+    font-size: 1.02rem;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+    margin: 0 0 0.45rem;
+  }
+
+  .pillar p {
+    margin: 0;
+    font-size: 0.94rem;
+    line-height: 1.55;
+    color: var(--color-fg-muted);
+  }
+
+  /* Footer CTA band */
+  .cta-band {
+    position: relative;
+    padding: 3rem 1.75rem;
+    margin-bottom: 3rem;
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    background: var(--cta-wash);
+  }
+
+  .cta-band h2 {
+    font-size: clamp(1.25rem, 2.4vw, 1.55rem);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    margin: 0;
+  }
+
+  .cta-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 52rem) {
+    .bento {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .bento-card-desktop {
+      max-height: none;
+    }
+
+    .bento-card-mobile {
+      max-height: 27rem;
+    }
+
+    .phone-bezel {
+      max-width: 17rem;
+    }
+
+    .split-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.75rem;
+    }
+
+    .pillars {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.75rem;
+    }
+
+    .cta-band {
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 2rem 1.5rem;
+    }
+  }
+
+  @media (max-width: 36rem) {
+    .site-header-inner {
+      padding: 0.75rem 1rem;
+    }
+
+    .logo {
+      height: 1.65rem;
+    }
+
+    .site-header nav {
+      gap: 0.85rem;
+    }
+
+    .site-header nav a {
+      font-size: 0.84rem;
+    }
+
+    .site-header nav a.nav-pill {
+      padding: 0.34rem 0.72rem;
+    }
+
+    .landing {
+      padding: 0 1rem;
+    }
+
+    .hero {
+      padding: 3.25rem 0 3rem;
+    }
+
+    .hero-break {
+      display: none;
+    }
+
+    .hero-actions {
+      width: 100%;
+      margin-bottom: 2.25rem;
+    }
+
+    .cmd-pill {
+      font-size: 0.75rem;
+      padding: 0.6rem 0.8rem;
+    }
+
+    .section {
+      padding: 3rem 0;
+    }
+
+    .bento-card {
+      padding: 1rem 1rem 0;
+    }
+
+    .term-body {
+      font-size: 0.76rem;
+      padding: 0.95rem 1rem;
+    }
   }
 
   /* ---------- docs shell ---------- */
@@ -418,23 +838,26 @@
   .docs-shell {
     max-width: var(--container-site);
     margin: 0 auto;
-    padding: 0 1.25rem;
+    padding: 0 1.5rem 4rem;
     display: grid;
-    grid-template-columns: 14rem minmax(0, 1fr);
-    gap: 3rem;
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+    gap: 3.5rem;
     align-items: start;
   }
 
   .docs-sidebar {
     position: sticky;
     top: 4.5rem;
-    padding: 1.5rem 0;
+    padding: 2rem 0 1.5rem;
   }
 
   .docs-sidebar ul {
     list-style: none;
     margin: 0;
     padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
   }
 
   .docs-sidebar li {
@@ -443,14 +866,19 @@
 
   .docs-sidebar a {
     display: block;
-    padding: 0.35rem 0.6rem;
-    border-radius: 5px;
+    padding: 0.4rem 0.75rem;
+    border-radius: 7px;
     color: var(--color-fg-muted);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
+    font-weight: 500;
+    line-height: 1.4;
+    transition:
+      color 120ms ease,
+      background-color 120ms ease;
   }
 
   .docs-sidebar a:hover {
-    color: var(--color-fg);
+    color: var(--color-fg-strong);
     background: var(--color-bg-raised);
     text-decoration: none;
   }
@@ -458,30 +886,35 @@
   .docs-sidebar a[aria-current="page"] {
     color: var(--color-accent);
     font-weight: 600;
-    background: var(--color-bg-raised);
+    background: var(--color-accent-soft);
   }
 
   .docs-sidebar .nested {
-    padding-left: 0.9rem;
+    padding-left: 0.85rem;
   }
 
-  @media (max-width: 48rem) {
+  @media (max-width: 52rem) {
     .docs-shell {
       grid-template-columns: minmax(0, 1fr);
       gap: 0;
+      padding: 0 1rem 3rem;
     }
 
     .docs-sidebar {
       position: static;
-      padding: 1rem 0 0;
-      border-bottom: 1px solid var(--color-border);
+      padding: 1rem 0 0.85rem;
+      border-bottom: 1px solid var(--color-border-subtle);
     }
 
     .docs-sidebar ul {
-      display: flex;
+      flex-direction: row;
       flex-wrap: wrap;
-      gap: 0.25rem;
-      padding-bottom: 0.75rem;
+      gap: 0.3rem;
+    }
+
+    .docs-sidebar a {
+      padding: 0.35rem 0.65rem;
+      font-size: 0.86rem;
     }
 
     .docs-sidebar .nested {
@@ -492,35 +925,37 @@
   /* ---------- doc content ---------- */
 
   .doc {
-    padding: 2rem 0 1rem;
+    padding: 2.25rem 0 1rem;
     min-width: 0;
-    /* Long-form reading size: 17px body with a slightly looser leading; the
-     * 42rem prose column keeps measured lines in the ~70ch band. */
-    font-size: 1.0625rem;
-    line-height: 1.7;
+    max-width: 45rem;
+    font-size: 1.03125rem;
+    line-height: 1.72;
   }
 
   .doc h1 {
-    font-size: 1.9rem;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
-    margin: 0 0 1rem;
+    font-size: clamp(1.8rem, 3.2vw, 2.25rem);
+    font-weight: 750;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+    margin: 0 0 1.25rem;
   }
 
   .doc h2 {
-    font-size: 1.4rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    margin: 2.5rem 0 0.75rem;
-    padding-top: 0.5rem;
+    font-size: 1.38rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    margin: 2.75rem 0 0.85rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--color-border-subtle);
   }
 
   .doc h3 {
     font-size: 1.12rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    margin: 2rem 0 0.5rem;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+    margin: 2rem 0 0.6rem;
   }
 
   .doc h4,
@@ -550,33 +985,55 @@
     max-width: var(--container-prose-col);
   }
 
+  .doc p {
+    margin: 0 0 1.05rem;
+  }
+
+  .doc ul,
+  .doc ol {
+    margin: 0 0 1.15rem;
+    padding-left: 1.35rem;
+  }
+
   .doc li {
-    margin: 0.25rem 0;
+    margin: 0.3rem 0;
+  }
+
+  .doc strong {
+    color: var(--color-fg-strong);
+    font-weight: 600;
   }
 
   .doc blockquote {
-    margin: 1rem 0;
-    padding: 0.1rem 0 0.1rem 1.1rem;
-    border-left: 3px solid var(--color-border);
+    margin: 1.25rem 0;
+    padding: 0.25rem 0 0.25rem 1.15rem;
+    border-left: 2.5px solid var(--color-accent);
     color: var(--color-fg-muted);
+    max-width: var(--container-prose-col);
+  }
+
+  .doc blockquote p:last-child {
+    margin-bottom: 0;
   }
 
   .doc hr {
     border: none;
-    border-top: 1px solid var(--color-border);
+    border-top: 1px solid var(--color-border-subtle);
     margin: 2.5rem 0;
   }
 
   .doc img {
     max-width: 100%;
     height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--color-border);
   }
 
   .codeblock {
     position: relative;
-    margin: 1rem 0;
+    margin: 1.25rem 0;
     border: 1px solid var(--color-border);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--color-bg-code);
     overflow: hidden;
   }
@@ -584,8 +1041,8 @@
   .codeblock[data-lang]::before {
     content: attr(data-lang);
     position: absolute;
-    top: 0.4rem;
-    right: 0.7rem;
+    top: 0.5rem;
+    right: 0.85rem;
     font-family: var(--font-mono);
     font-size: 0.7rem;
     color: var(--color-fg-muted);
@@ -594,11 +1051,15 @@
 
   .codeblock pre {
     margin: 0;
-    padding: 0.9rem 1.1rem;
+    padding: 1.05rem 1.2rem;
     overflow-x: auto;
     font-family: var(--font-mono);
-    font-size: 0.85rem;
-    line-height: 1.55;
+    font-size: 0.84rem;
+    line-height: 1.6;
+  }
+
+  .codeblock[data-lang] pre {
+    padding-top: 1.95rem;
   }
 
   .codeblock code {
@@ -610,19 +1071,28 @@
 
   .table-scroll {
     overflow-x: auto;
-    margin: 1rem 0;
+    margin: 1.25rem 0;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
   }
 
   .doc table {
+    width: 100%;
     border-collapse: collapse;
-    font-size: 0.95rem;
+    font-size: 0.9rem;
+    line-height: 1.5;
   }
 
   .doc th,
   .doc td {
-    border: 1px solid var(--color-border);
-    padding: 0.4rem 0.75rem;
+    border-bottom: 1px solid var(--color-border-subtle);
+    padding: 0.6rem 0.9rem;
     text-align: left;
+    vertical-align: top;
+  }
+
+  .doc tr:last-child td {
+    border-bottom: none;
   }
 
   .doc th[data-align="center"],
@@ -637,39 +1107,71 @@
 
   .doc th {
     background: var(--color-bg-raised);
+    color: var(--color-fg-strong);
+    font-family: var(--font-heading);
+    font-weight: 600;
+    font-size: 0.85rem;
+    letter-spacing: -0.01em;
+    border-bottom: 1px solid var(--color-border);
   }
 
   /* ---------- prev / next ---------- */
 
   .prev-next {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
-    margin: 3rem 0 2rem;
-    border-top: 1px solid var(--color-border);
-    padding-top: 1.25rem;
+    margin: 3.25rem 0 1rem;
+    border-top: 1px solid var(--color-border-subtle);
+    padding-top: 1.75rem;
   }
 
-  .prev-next a {
+  .prev-next-card {
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
-    max-width: 48%;
+    gap: 0.25rem;
+    padding: 0.95rem 1.1rem;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: var(--color-bg-raised);
+    color: var(--color-fg-strong);
+    transition: border-color 140ms ease;
   }
 
-  .prev-next a:hover {
+  .prev-next-card:hover {
+    border-color: var(--color-accent-border);
+    color: var(--color-fg-strong);
     text-decoration: none;
   }
 
-  .prev-next .direction {
+  .prev-next-card .direction {
     font-family: var(--font-mono);
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     letter-spacing: 0.02em;
     color: var(--color-fg-muted);
   }
 
-  .prev-next .next {
-    margin-left: auto;
+  .prev-next-card .prev-next-title {
+    font-family: var(--font-heading);
+    font-weight: 600;
+    font-size: 0.96rem;
+    letter-spacing: -0.015em;
+    color: var(--color-accent);
+  }
+
+  .prev-next-card.next {
+    grid-column: 2;
     text-align: right;
+  }
+
+  @media (max-width: 36rem) {
+    .prev-next {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .prev-next-card.next {
+      grid-column: 1;
+      text-align: left;
+    }
   }
 }
