@@ -81,7 +81,7 @@ export const PACKS: readonly ColorPackSpec[] = [
 
 export const FONTS: readonly FontProfileSpec[] = [
   { id: "system", name: "System Sans", sample: "SF Pro / Inter", tagline: "Crisp native UI precision" },
-  { id: "geometric", name: "Geometric", sample: "Sora + Avenir Next", tagline: "Expressive headings, clean UI" },
+  { id: "geometric", name: "Geometric", sample: "Plus Jakarta Sans + Avenir Next", tagline: "Expressive headings, clean UI" },
   { id: "editorial", name: "Editorial", sample: "New York + Sans", tagline: "Serif titles & specs, crisp chrome" },
   { id: "technical", name: "Technical", sample: "SF Mono / Menlo", tagline: "Instrument-grade monospace UI" },
 ];

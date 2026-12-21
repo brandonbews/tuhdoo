@@ -1,18 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="231.6 70.4 140 140">
   <title>tuhdoo</title>
-  <!-- Flat favicon derivation of the tuhdoo mark: same two-dividing-cells
-       silhouette as brand/tuhdoo-lockup-dark.svg, filters and noise dropped
-       (they turn to mush at 16-32px), simple gradient from the delivered
-       stops (#8bffbb / #2fe884 / #0c9152). -->
   <defs>
-    <linearGradient id="flat" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#8bffbb" />
-      <stop offset="0.45" stop-color="#2fe884" />
-      <stop offset="1" stop-color="#0c9152" />
+    <clipPath id="icon-clip">
+      <path d="M 288.8 122.2 A 29.6 29.6 0 1 0 288.8 158.6 Q 301.6 143.7 314.4 158.6 A 29.6 29.6 0 1 0 314.4 122.2 Q 301.6 137.1 288.8 122.2 Z" />
+    </clipPath>
+    <linearGradient id="icon-body" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#87ffbc" />
+      <stop offset="0.42" stop-color="#24db7a" />
+      <stop offset="1" stop-color="#087c42" />
+    </linearGradient>
+    <linearGradient id="icon-shade" x1="0.4" y1="0.3" x2="0.65" y2="1">
+      <stop offset="0" stop-color="#032b16" stop-opacity="0" />
+      <stop offset="0.6" stop-color="#032b16" stop-opacity="0.06" />
+      <stop offset="1" stop-color="#032b16" stop-opacity="0.24" />
+    </linearGradient>
+    <linearGradient id="icon-spec" x1="0.15" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.78" />
+      <stop offset="0.55" stop-color="#d8ffea" stop-opacity="0.32" />
+      <stop offset="1" stop-color="#87ffbc" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="icon-rim" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#e3fff0" stop-opacity="0.92" />
+      <stop offset="0.46" stop-color="#4df096" stop-opacity="0.42" />
+      <stop offset="1" stop-color="#032b16" stop-opacity="0.72" />
     </linearGradient>
   </defs>
-  <path
-    d="M 288.8 122.2 A 29.6 29.6 0 1 0 288.8 158.6 Q 301.6 143.7 314.4 158.6 A 29.6 29.6 0 1 0 314.4 122.2 Q 301.6 137.1 288.8 122.2 Z"
-    fill="url(#flat)"
-  />
+  <g clip-path="url(#icon-clip)">
+    <path d="M 288.8 122.2 A 29.6 29.6 0 1 0 288.8 158.6 Q 301.6 143.7 314.4 158.6 A 29.6 29.6 0 1 0 314.4 122.2 Q 301.6 137.1 288.8 122.2 Z" fill="url(#icon-body)" />
+    <path d="M 288.8 122.2 A 29.6 29.6 0 1 0 288.8 158.6 Q 301.6 143.7 314.4 158.6 A 29.6 29.6 0 1 0 314.4 122.2 Q 301.6 137.1 288.8 122.2 Z" fill="url(#icon-shade)" />
+    <path d="M 239.59 135.13 A 26.4 26.4 0 0 1 277.72 117.02 A 32.5 32.5 0 0 0 239.59 135.13 Z" fill="url(#icon-spec)" />
+    <path d="M 311.87 135.13 A 26.4 26.4 0 0 1 350.01 117.02 A 32.5 32.5 0 0 0 311.87 135.13 Z" fill="url(#icon-spec)" />
+    <path d="M 288.8 122.2 A 29.6 29.6 0 1 0 288.8 158.6 Q 301.6 143.7 314.4 158.6 A 29.6 29.6 0 1 0 314.4 122.2 Q 301.6 137.1 288.8 122.2 Z" fill="none" stroke="url(#icon-rim)" stroke-width="2.4" />
+  </g>
 </svg>
