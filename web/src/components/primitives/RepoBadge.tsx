@@ -1,4 +1,9 @@
 import type { CSSProperties } from "react";
+import {
+  formatRepoDisplayName,
+  getBareRepoName,
+  type RepoNameLike,
+} from "../../lib/repoName";
 import type { RepoView } from "../../types";
 
 export interface RepoMonogramProps {
@@ -29,7 +34,9 @@ export function RepoMonogram({
 }
 
 export interface RepoBadgeProps {
-  repo: Pick<RepoView, "name" | "prefix" | "color"> | null;
+  repo: (Pick<RepoView, "name" | "prefix" | "color"> & { id?: string }) | null;
+  allRepos?: readonly RepoNameLike[];
+  displayName?: string;
   compact?: boolean;
   showDot?: boolean;
   showName?: boolean;
@@ -38,6 +45,8 @@ export interface RepoBadgeProps {
 
 export function RepoBadge({
   repo,
+  allRepos,
+  displayName,
   compact = false,
   showDot = false,
   showName = true,
@@ -66,13 +75,23 @@ export function RepoBadge({
     );
   }
 
+  const resolvedName =
+    displayName ??
+    (allRepos && repo.id
+      ? formatRepoDisplayName({ id: repo.id, name: repo.name }, allRepos)
+      : getBareRepoName(repo.name) || repo.name);
+  const title = resolvedName !== repo.name ? repo.name : undefined;
+
   return (
-    <span className={["repo-badge", compact ? "compact" : "", className].filter(Boolean).join(" ")}>
+    <span
+      className={["repo-badge", compact ? "compact" : "", className].filter(Boolean).join(" ")}
+      title={title}
+    >
       {showDot && repo.color && (
         <span className="repo-badge-dot" style={{ background: repo.color }} aria-hidden="true" />
       )}
       <RepoMonogram prefix={repo.prefix} color={repo.color} small={compact} />
-      <span className="truncate">{repo.name}</span>
+      <span className="truncate">{resolvedName}</span>
     </span>
   );
 }

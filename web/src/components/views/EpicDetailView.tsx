@@ -793,7 +793,9 @@ export function EpicDetailView({
         </div>
 
         <div className="vh-right">
-          {repo && store.scope !== epic.repo_id && <RepoBadge repo={repo} compact />}
+          {repo && store.scope !== epic.repo_id && (
+            <RepoBadge repo={repo} allRepos={store.repos} compact />
+          )}
 
           <button
             type="button"

@@ -451,4 +451,36 @@ describe("RepoDock rendering & status pips", () => {
     expect(toggleHtml).toContain("switch");
     expect(toggleHtml).not.toContain("release");
   });
+
+  it("displays bare repo names with full owner/repo tooltips and disambiguates colliding bare names", () => {
+    const prefixedRepos = [
+      makeRepo("tuh", "brandonbews/tuhdoo", "TUH", "#10b981"),
+      makeRepo("api1", "brandonbews/API", "AP1", "#7c8aff"),
+      makeRepo("api2", "acme/api", "AP2", null),
+    ];
+
+    const items = buildRepoDockItems(["tuh", "api1", "api2", "all"], prefixedRepos, {});
+    expect(items.map((i) => ({ scope: i.scope, name: i.name, fullName: i.fullName }))).toEqual([
+      { scope: "tuh", name: "tuhdoo", fullName: "brandonbews/tuhdoo" },
+      { scope: "api1", name: "brandonbews/API", fullName: undefined },
+      { scope: "api2", name: "acme/api", fullName: undefined },
+      { scope: "all", name: "All repos", fullName: undefined },
+    ]);
+
+    const html = renderToStaticMarkup(
+      <RepoDockContent
+        mode="toggle"
+        items={items}
+        activeScope="tuh"
+        currentScope="tuh"
+        listId="dock-bare"
+        onCommit={() => {}}
+      />,
+    );
+
+    expect(html).toContain('title="brandonbews/tuhdoo"');
+    expect(html).toContain('<span class="repo-dock-tile-name truncate">tuhdoo</span>');
+    expect(html).toContain('<span class="repo-dock-tile-name truncate">brandonbews/API</span>');
+    expect(html).toContain('<span class="repo-dock-tile-name truncate">acme/api</span>');
+  });
 });

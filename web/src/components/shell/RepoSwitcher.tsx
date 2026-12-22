@@ -1,8 +1,36 @@
 import { useMemo, useRef } from "react";
+import { buildRepoDisplayNameMap } from "../../lib/repoName";
 import type { RepoView } from "../../types";
 import { Picker, type PickerOption } from "../overlays/Picker";
 import { ChevronIcon, PlusIcon } from "../primitives/Icons";
 import { RepoMonogram } from "../primitives/RepoBadge";
+
+export function buildRepoSwitcherOptions(repos: readonly RepoView[]): PickerOption[] {
+  const displayNames = buildRepoDisplayNameMap(repos);
+  const repoItems: PickerOption[] = repos.map((r) => {
+    const displayName = displayNames.get(r.id) ?? r.name;
+    return {
+      value: r.id,
+      label: displayName,
+      title: displayName !== r.name ? r.name : undefined,
+      keywords: `${r.name} ${r.prefix}`,
+      icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
+      meta: r.sync.last_error ? (
+        <span className="sync-err-dot" role="img" aria-label="Sync failing" />
+      ) : undefined,
+    };
+  });
+  if (repos.length > 0) {
+    repoItems.push({
+      value: "all",
+      label: "All repos",
+      keywords: "all repositories",
+      icon: <RepoMonogram prefix="ALL" small />,
+      meta: <span className="mono">{repos.length}</span>,
+    });
+  }
+  return repoItems;
+}
 
 interface RepoSwitcherProps {
   variant?: "sidebar" | "mobile";
@@ -31,36 +59,22 @@ export function RepoSwitcher({
       ? repos.some((r) => Boolean(r.sync.last_error))
       : Boolean(currentRepo?.sync.last_error);
 
-  const options = useMemo<PickerOption[]>(() => {
-    const repoItems: PickerOption[] = repos.map((r) => ({
-      value: r.id,
-      label: r.name,
-      keywords: r.prefix,
-      icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
-      meta: r.sync.last_error ? (
-        <span className="sync-err-dot" role="img" aria-label="Sync failing" />
-      ) : undefined,
-    }));
-    if (repos.length > 0) {
-      repoItems.push({
-        value: "all",
-        label: "All repos",
-        keywords: "all repositories",
-        icon: <RepoMonogram prefix="ALL" small />,
-        meta: <span className="mono">{repos.length}</span>,
-      });
-    }
-    return repoItems;
-  }, [repos]);
+  const displayNames = useMemo(() => buildRepoDisplayNameMap(repos), [repos]);
+  const options = useMemo<PickerOption[]>(() => buildRepoSwitcherOptions(repos), [repos]);
 
   const isMobile = variant === "mobile";
-  const labelText = currentRepo
-    ? currentRepo.name
+  const currentDisplayName = currentRepo
+    ? (displayNames.get(currentRepo.id) ?? currentRepo.name)
+    : null;
+  const labelText = currentDisplayName
+    ? currentDisplayName
     : repos.length > 0
       ? "All repos"
       : isMobile
         ? "Attach repo"
         : "No repositories";
+  const triggerTitle =
+    currentRepo && currentDisplayName !== currentRepo.name ? currentRepo.name : undefined;
   const ariaLabel = `Repository: ${labelText}${scopeFailing ? ", sync failing" : ""}`;
 
   const triggerButton = (
@@ -71,6 +85,7 @@ export function RepoSwitcher({
       aria-haspopup={repos.length > 0 ? "listbox" : "dialog"}
       aria-expanded={open}
       aria-label={ariaLabel}
+      title={triggerTitle}
       onClick={() => {
         if (repos.length === 0) {
           onOpenAttachRepo();

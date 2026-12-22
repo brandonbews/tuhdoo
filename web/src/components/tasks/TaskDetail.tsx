@@ -11,6 +11,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { renderMarkdown, toggleMarkdownCheckbox } from "../../lib/markdown";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import { epicRouteFor, formatRoute, type NavigableRoute } from "../../lib/router";
 import type { PatchTasksOptions, TaskPatchFields } from "../../lib/store";
 import {
@@ -719,6 +720,9 @@ export function TaskDetail({
   const noteCount = task.notes.length;
   const noteCountLabel = noteCount === 1 ? "1 note" : `${noteCount} notes`;
 
+  const repoDisplayName = repo ? formatRepoDisplayName(repo, repos) : task.repo_id;
+  const repoFullTitle = repo && repoDisplayName !== repo.name ? repo.name : undefined;
+
   const showBackBtn = mode === "full" || isPhone;
   const headerEl = (
     <div className="detail-header">
@@ -755,7 +759,9 @@ export function TaskDetail({
           </>
         ) : (
           <>
-            <span className="truncate">{repo?.name ?? task.repo_id}</span>
+            <span className="truncate" title={repoFullTitle}>
+              {repoDisplayName}
+            </span>
             <span aria-hidden="true">›</span>
           </>
         )}
@@ -904,7 +910,9 @@ export function TaskDetail({
           ) : repo?.color ? (
             <span className="repo-dot" aria-hidden="true" />
           ) : null}
-          <span className="mono">{repo?.name ?? task.repo_id}</span>
+          <span className="mono" title={repoFullTitle}>
+            {repoDisplayName}
+          </span>
           <span aria-hidden="true">·</span>
           <span>Created {formatRelativeTime(task.created_at)}</span>
           <span aria-hidden="true">·</span>

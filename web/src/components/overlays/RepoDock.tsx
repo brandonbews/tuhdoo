@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { buildRepoDisplayNameMap } from "../../lib/repoName";
 import type { RepoActivity } from "../../lib/store";
 import type { RepoView } from "../../types";
 import { Kbd } from "../primitives/Kbd";
@@ -271,6 +272,7 @@ export function reconcileRepoDockState(
 export interface RepoDockTileItem {
   scope: string;
   name: string;
+  fullName?: string;
   prefix: string;
   color: string | null;
   hasBlocked: boolean;
@@ -282,6 +284,7 @@ export function buildRepoDockItems(
   repos: readonly RepoView[],
   repoActivity: Readonly<Record<string, RepoActivity>>,
 ): RepoDockTileItem[] {
+  const displayNames = buildRepoDisplayNameMap(repos);
   const byId = new Map<string, RepoView>();
   let anyBlocked = false;
   let anyActiveAgent = false;
@@ -308,9 +311,11 @@ export function buildRepoDockItems(
     const repo = byId.get(scope);
     if (!repo) continue;
     const activity = repoActivity[repo.id];
+    const displayName = displayNames.get(repo.id) ?? repo.name;
     items.push({
       scope: repo.id,
-      name: repo.name,
+      name: displayName,
+      ...(displayName !== repo.name ? { fullName: repo.name } : {}),
       prefix: repo.prefix,
       color: repo.color,
       hasBlocked: Boolean(activity?.hasBlocked),
@@ -389,7 +394,7 @@ export function RepoDockContent({
               aria-selected={selected}
               aria-current={isCurrent ? "true" : undefined}
               className={`repo-dock-tile${selected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
-              title={item.name}
+              title={item.fullName ?? item.name}
               onClick={() => onCommit(item.scope)}
             >
               <span className="repo-dock-tile-chip-wrap">

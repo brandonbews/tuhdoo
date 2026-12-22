@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError, api, isAbortError } from "../../lib/api";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import type { HoldRoute, NavigableRoute } from "../../lib/router";
 import type { StoreSnapshot } from "../../lib/store";
 import { sortTasks, type TaskGroup } from "../../lib/tasks";
@@ -203,6 +204,9 @@ export function HoldView({
 
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
+  const currentRepoDisplayName = currentRepo
+    ? formatRepoDisplayName(currentRepo, store.repos)
+    : null;
   const showRepoMonogram = store.scope === "all";
 
   const renderMoveToReady = useCallback(
@@ -247,7 +251,14 @@ export function HoldView({
                   ·
                 </span>
                 {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
-                <span className="truncate">{currentRepo.name}</span>
+                <span
+                  className="truncate"
+                  title={
+                    currentRepoDisplayName !== currentRepo.name ? currentRepo.name : undefined
+                  }
+                >
+                  {currentRepoDisplayName}
+                </span>
               </span>
             ) : (
               <span className="vh-sub">· All repos</span>

@@ -21,6 +21,10 @@ import {
   type PersistedAppearance,
 } from "../../lib/appearance";
 import {
+  buildRepoDisplayNameMap,
+  formatRepoDisplayName,
+} from "../../lib/repoName";
+import {
   isEffectiveRepoDrop,
   placeRepoRelative,
   resolveDropPosition,
@@ -311,10 +315,18 @@ export function SettingsView({
     [store.repos],
   );
 
+  const repoDisplayNames = useMemo(
+    () => buildRepoDisplayNameMap(store.repos),
+    [store.repos],
+  );
+  const getRepoLabel = (repo: RepoView) =>
+    repoDisplayNames.get(repo.id) ?? formatRepoDisplayName(repo, store.repos);
+
   const selectedLabelRepo = useMemo(
     () => store.repos.find((r) => r.id === labelRepoId) ?? store.repos[0] ?? null,
     [store.repos, labelRepoId],
   );
+  const selectedLabelRepoDisplayName = selectedLabelRepo ? getRepoLabel(selectedLabelRepo) : null;
 
   const labelsForSelectedRepo = useMemo(() => {
     if (!selectedLabelRepo) return [];
@@ -327,13 +339,17 @@ export function SettingsView({
 
   const repoPickerOptions: PickerOption[] = useMemo(
     () =>
-      store.repos.map((r) => ({
-        value: r.id,
-        label: r.name,
-        keywords: r.prefix,
-        icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
-      })),
-    [store.repos],
+      store.repos.map((r) => {
+        const displayName = repoDisplayNames.get(r.id) ?? r.name;
+        return {
+          value: r.id,
+          label: displayName,
+          title: displayName !== r.name ? r.name : undefined,
+          keywords: `${r.name} ${r.prefix}`,
+          icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
+        };
+      }),
+    [store.repos, repoDisplayNames],
   );
 
   const handleSectionClick =
@@ -360,15 +376,16 @@ export function SettingsView({
   const handleSetRepoColor = async (repo: RepoView, hex: string | null) => {
     if (savingColorId === repo.id) return;
     setSavingColorId(repo.id);
+    const displayName = getRepoLabel(repo);
     try {
       await onPatchRepo(repo.id, { color: hex });
       onPushToast(
-        hex ? `Set ${repo.name} color to ${hex}` : `Cleared ${repo.name} color`,
+        hex ? `Set ${displayName} color to ${hex}` : `Cleared ${displayName} color`,
       );
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
         onPushErrorToast(
-          `Couldn't update ${repo.name} color`,
+          `Couldn't update ${displayName} color`,
           err instanceof Error ? err.message : String(err),
         );
       }
@@ -382,6 +399,7 @@ export function SettingsView({
     if (savingRemoteId === repo.id) return;
     const raw = (remoteDrafts[repo.id] ?? repo.ledger_remote ?? "").trim();
     const nextValue = raw || null;
+    const displayName = getRepoLabel(repo);
     setSavingRemoteId(repo.id);
     try {
       const updated = await onPatchRepo(repo.id, { ledger_remote: nextValue });
@@ -392,13 +410,13 @@ export function SettingsView({
       });
       onPushToast(
         updated.ledger_remote
-          ? `Updated ledger remote for ${repo.name}`
-          : `Cleared ledger remote for ${repo.name}`,
+          ? `Updated ledger remote for ${displayName}`
+          : `Cleared ledger remote for ${displayName}`,
       );
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 401)) {
         onPushErrorToast(
-          `Couldn't update ledger remote for ${repo.name}`,
+          `Couldn't update ledger remote for ${displayName}`,
           err instanceof Error ? err.message : String(err),
         );
       }
@@ -850,6 +868,8 @@ export function SettingsView({
                   const remoteDirty = remoteDraft.trim() !== (r.ledger_remote ?? "");
                   const isDragging = draggingRepoId === r.id;
                   const dropPos = dropTarget?.repoId === r.id ? dropTarget.position : null;
+                  const displayName = getRepoLabel(r);
+                  const isShortened = displayName !== r.name;
 
                   return (
                     <div
@@ -880,10 +900,31 @@ export function SettingsView({
                           )}
                           <RepoBadge repo={r} showName={false} />
                           <div className="repo-card-text">
-                            <strong className="repo-card-name">{r.name}</strong>
-                            <span className="mono repo-card-path truncate" title={r.local_path}>
-                              {r.local_path}
-                            </span>
+                            <strong
+                              className="repo-card-name"
+                              title={isShortened ? r.name : undefined}
+                            >
+                              {displayName}
+                            </strong>
+                            {isShortened ? (
+                              <div className="repo-card-meta">
+                                <span className="mono repo-card-full-name truncate" title={r.name}>
+                                  {r.name}
+                                </span>
+                                {r.local_path && (
+                                  <span
+                                    className="mono repo-card-path truncate"
+                                    title={r.local_path}
+                                  >
+                                    {r.local_path}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="mono repo-card-path truncate" title={r.local_path}>
+                                {r.local_path}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="repo-card-sync">
@@ -917,7 +958,7 @@ export function SettingsView({
                             <div
                               className="repo-reorder-btns"
                               role="group"
-                              aria-label={`Reorder ${r.name}`}
+                              aria-label={`Reorder ${displayName}`}
                             >
                               <Tooltip label="Move up" placement="top">
                                 <button
@@ -927,7 +968,7 @@ export function SettingsView({
                                   }}
                                   type="button"
                                   className="icon-btn repo-move-btn"
-                                  aria-label={`Move ${r.name} up`}
+                                  aria-label={`Move ${displayName} up`}
                                   disabled={idx === 0}
                                   onClick={() => handleMoveRepoClick(r.id, -1)}
                                 >
@@ -942,7 +983,7 @@ export function SettingsView({
                                   }}
                                   type="button"
                                   className="icon-btn repo-move-btn"
-                                  aria-label={`Move ${r.name} down`}
+                                  aria-label={`Move ${displayName} down`}
                                   disabled={idx === store.repos.length - 1}
                                   onClick={() => handleMoveRepoClick(r.id, 1)}
                                 >
@@ -1000,7 +1041,7 @@ export function SettingsView({
                           showLabel
                           resetKey={overlayResetKey}
                           disabled={savingColorId === r.id}
-                          ariaLabel={`Repo color for ${r.name}`}
+                          ariaLabel={`Repo color for ${displayName}`}
                           onChange={(hex) => void handleSetRepoColor(r, hex)}
                         />
                         <Button
@@ -1074,7 +1115,12 @@ export function SettingsView({
                     type="button"
                     className="prop-pill"
                     aria-haspopup="listbox"
-                    aria-label={`Manage labels for repository: ${selectedLabelRepo.name}`}
+                    aria-label={`Manage labels for repository: ${selectedLabelRepoDisplayName}`}
+                    title={
+                      selectedLabelRepoDisplayName !== selectedLabelRepo.name
+                        ? selectedLabelRepo.name
+                        : undefined
+                    }
                     onClick={(e) => setLabelRepoPickerAnchor(e.currentTarget)}
                   >
                     <RepoMonogram
@@ -1082,7 +1128,7 @@ export function SettingsView({
                       color={selectedLabelRepo.color}
                       small
                     />
-                    <span className="truncate">{selectedLabelRepo.name}</span>
+                    <span className="truncate">{selectedLabelRepoDisplayName}</span>
                     <ChevronIcon dir="down" size={10} />
                   </button>
                 )}
@@ -1093,7 +1139,17 @@ export function SettingsView({
                   <>
                     {labelsForSelectedRepo.length === 0 ? (
                       <div className="settings-labels-empty">
-                        No labels defined for <span className="mono">{selectedLabelRepo.name}</span>{" "}
+                        No labels defined for{" "}
+                        <span
+                          className="mono"
+                          title={
+                            selectedLabelRepoDisplayName !== selectedLabelRepo.name
+                              ? selectedLabelRepo.name
+                              : undefined
+                          }
+                        >
+                          {selectedLabelRepoDisplayName}
+                        </span>{" "}
                         yet.
                       </div>
                     ) : (
@@ -1139,7 +1195,7 @@ export function SettingsView({
                         id={newLabelId}
                         type="text"
                         className="setting-inline-input"
-                        placeholder={`New label in ${selectedLabelRepo.name}…`}
+                        placeholder={`New label in ${selectedLabelRepoDisplayName}…`}
                         value={newLabelName}
                         onChange={(e) => setNewLabelName(e.target.value)}
                       />
@@ -1227,7 +1283,7 @@ export function SettingsView({
         title={deleteTarget ? `Delete label “${deleteTarget.label.name}”?` : ""}
         body={
           deleteTarget
-            ? `${pluralTasks(deleteTarget.label.task_count)} in ${deleteTarget.repo.name} will lose this label. This cannot be undone.`
+            ? `${pluralTasks(deleteTarget.label.task_count)} in ${getRepoLabel(deleteTarget.repo)} will lose this label. This cannot be undone.`
             : ""
         }
         confirmLabel="Delete label"

@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { AppearanceState, PersistedAppearance } from "../../lib/appearance";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import { buildDockScopes, loadRepoMru } from "../../lib/repoOrder";
 import {
   currentBrowserUrl,
@@ -1777,6 +1778,9 @@ export function AppShell({
   const offline = store.sseStatus === "disconnected" && !store.authRequired;
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
+  const currentRepoDisplayName = currentRepo
+    ? formatRepoDisplayName(currentRepo, store.repos)
+    : null;
 
   const inboxCount = store.tasks.filter((t) => t.status === "inbox").length;
   const activeCount = store.tasks.filter(
@@ -2396,7 +2400,15 @@ export function AppShell({
                             ·
                           </span>
                           {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
-                          <span>{currentRepo.name}</span>
+                          <span
+                            title={
+                              currentRepoDisplayName !== currentRepo.name
+                                ? currentRepo.name
+                                : undefined
+                            }
+                          >
+                            {currentRepoDisplayName}
+                          </span>
                         </span>
                       ) : (
                         <span className="vh-sub">· All repos</span>
@@ -2495,7 +2507,7 @@ export function AppShell({
                         <h2 className="placeholder-heading">
                           {store.loaded
                             ? currentRepo
-                              ? `${currentRepo.name} (${currentRepo.prefix})`
+                              ? `${currentRepoDisplayName} (${currentRepo.prefix})`
                               : store.repos.length > 0
                                 ? `All repositories (${store.repos.length})`
                                 : "No repositories attached"
@@ -2750,7 +2762,7 @@ export function AppShell({
         }
         onComplete={(repo) => {
           handleSelectScopeGuarded(repo.id);
-          onPushToast(`Attached ${repo.name}`);
+          onPushToast(`Attached ${formatRepoDisplayName(repo, store.repos)}`);
         }}
         onClose={() => setAttachOpen(false)}
       />
