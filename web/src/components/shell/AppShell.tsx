@@ -11,10 +11,17 @@ import {
 } from "react";
 import type { AppearanceState, PersistedAppearance } from "../../lib/appearance";
 import {
+  applyRepoOrder,
+  buildDockScopes,
+  loadRepoMru,
+  loadRepoOrder,
+} from "../../lib/repoOrder";
+import {
   currentBrowserUrl,
   formatRoute,
   parseRoute,
   readBackgroundUrl,
+  resolveEpicRouteRepo,
   type AppRoute,
   type InboxRoute,
   type NavigableRoute,
@@ -80,6 +87,16 @@ import {
   type PickerOption,
 } from "../overlays/Picker";
 import { QuickCaptureModal } from "../overlays/QuickCaptureModal";
+import {
+  CLOSED_REPO_DOCK,
+  REPO_DOCK_PEEK_MS,
+  RepoDock,
+  openRepoDockPeek,
+  reconcileRepoDockState,
+  reduceRepoDockKeyDown,
+  reduceRepoDockKeyUp,
+  type RepoDockState,
+} from "../overlays/RepoDock";
 import { ShortcutsModal } from "../overlays/ShortcutsModal";
 import { SyncPopover } from "../overlays/SyncPopover";
 import { Button } from "../primitives/Button";
@@ -359,6 +376,9 @@ export function AppShell({
   const [epicModalOpen, setEpicModalOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [repoDock, setRepoDock] = useState<RepoDockState>(CLOSED_REPO_DOCK);
+  const repoDockRef = useRef<RepoDockState>(CLOSED_REPO_DOCK);
+  const repoDockPeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [taskPicker, setTaskPicker] = useState<TaskPickerState | null>(null);
   const [blockedPrompt, setBlockedPrompt] = useState<BlockedPromptState | null>(null);
@@ -407,12 +427,32 @@ export function AppShell({
     }
   }, []);
 
+  const clearRepoDockPeek = useCallback(() => {
+    if (repoDockPeekTimerRef.current !== null) {
+      clearTimeout(repoDockPeekTimerRef.current);
+      repoDockPeekTimerRef.current = null;
+    }
+  }, []);
+
+  const setRepoDockSync = useCallback((next: RepoDockState) => {
+    repoDockRef.current = next;
+    setRepoDock(next);
+  }, []);
+
+  const closeRepoDock = useCallback(() => {
+    clearRepoDockPeek();
+    if (repoDockRef.current.open) {
+      setRepoDockSync(CLOSED_REPO_DOCK);
+    }
+  }, [clearRepoDockPeek, setRepoDockSync]);
+
   useEffect(() => {
     return () => {
       clearChord();
+      clearRepoDockPeek();
       splitDragCleanupRef.current?.();
     };
-  }, [clearChord]);
+  }, [clearChord, clearRepoDockPeek]);
 
   const toggleSidebar = useCallback(
     (anchor?: HTMLElement | null) => {
@@ -447,6 +487,10 @@ export function AppShell({
     }
   }, [isPhone, mobileMoreOpen, mobileSelectMode]);
 
+  const orderedRepos = useMemo(
+    () => applyRepoOrder(store.repos, loadRepoOrder()),
+    [store.repos],
+  );
   const hasRepos = store.repos.length > 0;
   const openTask: TaskDetailModel | null = store.activeTask;
   const isFirstRunEmpty =
@@ -508,7 +552,8 @@ export function AppShell({
       captureOpen ||
       epicModalOpen ||
       attachOpen ||
-      confirmPrompt,
+      confirmPrompt ||
+      repoDock.open,
   );
   const anyModalOpen = otherModalOpen || shortcutsOpen;
 
@@ -630,7 +675,8 @@ export function AppShell({
     setEpicModalOpen(false);
     setAttachOpen(false);
     setShortcutsOpen(false);
-  }, [store.authRequired]);
+    closeRepoDock();
+  }, [store.authRequired, closeRepoDock]);
 
   const findTasks = useCallback(
     (ids: readonly string[]): TaskView[] => {
@@ -745,21 +791,196 @@ export function AppShell({
         })();
         return;
       }
-      if (
-        route.kind === "epic" &&
-        "displayId" in route &&
-        nextScope !== "all" &&
-        nextScope !== route.repo
-      ) {
-        void flushBeforeLeaveEpic().then((ok) => {
-          if (ok) onSelectScope(nextScope);
-        });
-        return;
+      if (route.kind === "epic") {
+        const epicRepo = resolveEpicRouteRepo(route, store.activeEpic?.repo_id);
+        if (nextScope !== "all" && epicRepo && nextScope !== epicRepo) {
+          void flushBeforeLeaveEpic().then((ok) => {
+            if (ok) onSelectScope(nextScope);
+          });
+          return;
+        }
       }
       onSelectScope(nextScope);
     },
-    [route, mainViewRoute.kind, flushBeforeLeaveTask, flushBeforeLeaveEpic, onSelectScope],
+    [
+      route,
+      mainViewRoute.kind,
+      store.activeEpic?.repo_id,
+      flushBeforeLeaveTask,
+      flushBeforeLeaveEpic,
+      onSelectScope,
+    ],
   );
+
+  useEffect(() => {
+    const next = reconcileRepoDockState(repoDockRef.current, store.repos);
+    if (next !== repoDockRef.current) {
+      if (!next.open) clearRepoDockPeek();
+      setRepoDockSync(next);
+    }
+  }, [store.repos, clearRepoDockPeek, setRepoDockSync]);
+
+  const commitRepoDockScope = useCallback(
+    (targetScope: string) => {
+      closeRepoDock();
+      if (store.repos.length === 0) return;
+      const valid =
+        targetScope === "all" || store.repos.some((repo) => repo.id === targetScope);
+      if (!valid) return;
+      if (targetScope !== store.scope) {
+        handleSelectScopeGuarded(targetScope);
+      }
+    },
+    [closeRepoDock, store.repos, store.scope, handleSelectScopeGuarded],
+  );
+
+  const repoDockGuardRef = useRef({
+    authRequired: store.authRequired,
+    overlayOpen: false,
+    currentScope: store.scope,
+    orderedRepos,
+    repoMru: store.repoMru,
+    commitScope: commitRepoDockScope,
+    clearChord,
+  });
+  repoDockGuardRef.current = {
+    authRequired: store.authRequired,
+    overlayOpen: Boolean(anyModalOpen || anyPopoverOpen || tabletDrawerOpen),
+    currentScope: store.scope,
+    orderedRepos,
+    repoMru: store.repoMru,
+    commitScope: commitRepoDockScope,
+    clearChord,
+  };
+
+  useEffect(() => {
+    const computeCanOpen = (target: EventTarget | null): boolean => {
+      const guard = repoDockGuardRef.current;
+      if (guard.authRequired || guard.overlayOpen) return false;
+      if (typeof document !== "undefined" && document.hidden) return false;
+      if (isEditableElement(target)) return false;
+      const domOverlayOpen = Boolean(
+        document.querySelector(
+          '[role="dialog"]:not(.split-pane):not(.sidebar):not(.repo-dock), [role="alertdialog"]',
+        ),
+      );
+      return !domOverlayOpen;
+    };
+
+    const buildScopes = (): string[] => {
+      const guard = repoDockGuardRef.current;
+      const storedMru = loadRepoMru();
+      const mru = storedMru.length > 0 ? storedMru : guard.repoMru;
+      return buildDockScopes(guard.orderedRepos, guard.currentScope, mru);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const guard = repoDockGuardRef.current;
+      const prev = repoDockRef.current;
+      const transition = reduceRepoDockKeyDown(
+        prev,
+        {
+          key: e.key,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+          repeat: e.repeat,
+          isComposing: e.isComposing,
+          keyCode: e.keyCode,
+        },
+        {
+          canOpen: computeCanOpen(e.target),
+          currentScope: guard.currentScope,
+          buildScopes,
+        },
+      );
+
+      if (transition.peekAction === "cancel") {
+        clearRepoDockPeek();
+      } else if (transition.peekAction === "start") {
+        clearRepoDockPeek();
+        repoDockPeekTimerRef.current = setTimeout(() => {
+          repoDockPeekTimerRef.current = null;
+          const liveGuard = repoDockGuardRef.current;
+          const next = openRepoDockPeek(repoDockRef.current, {
+            canOpen: computeCanOpen(document.activeElement),
+            currentScope: liveGuard.currentScope,
+            buildScopes,
+          });
+          if (next !== repoDockRef.current) {
+            liveGuard.clearChord();
+            setRepoDockSync(next);
+          }
+        }, REPO_DOCK_PEEK_MS);
+      }
+
+      if (transition.consumed) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+
+      if (transition.state !== prev) {
+        if (transition.state.open) {
+          guard.clearChord();
+        }
+        setRepoDockSync(transition.state);
+      }
+
+      if (transition.commitScope) {
+        guard.commitScope(transition.commitScope);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const prev = repoDockRef.current;
+      const transition = reduceRepoDockKeyUp(prev, { key: e.key });
+
+      if (transition.peekAction === "cancel") {
+        clearRepoDockPeek();
+      }
+
+      if (transition.consumed) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+
+      if (transition.state !== prev) {
+        setRepoDockSync(transition.state);
+      }
+
+      if (transition.commitScope) {
+        repoDockGuardRef.current.commitScope(transition.commitScope);
+      }
+    };
+
+    const onWindowBlur = () => {
+      closeRepoDock();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        closeRepoDock();
+      }
+    };
+
+    const onPointerDown = () => {
+      clearRepoDockPeek();
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [clearRepoDockPeek, closeRepoDock, setRepoDockSync]);
 
   const closeTaskPane = useCallback(async () => {
     const ok = await flushBeforeLeaveTask();
@@ -1303,6 +1524,7 @@ export function AppShell({
           setEpicModalOpen(false);
           setAttachOpen(false);
           setShortcutsOpen(false);
+          closeRepoDock();
           setPaletteInitialQuery("");
           setPaletteMode(action.mode);
           setPaletteOpen(true);
@@ -1527,6 +1749,7 @@ export function AppShell({
     uiPrefs.showHoldCol,
     confirmPrompt,
     clearChord,
+    closeRepoDock,
     toggleSidebar,
     closeTaskPane,
     toggleFullPage,
@@ -1856,7 +2079,7 @@ export function AppShell({
         {isPhone ? (
           !isFullTask && !phoneTaskOverlayOpen ? (
             <MobileHeader
-              repos={store.repos}
+              repos={orderedRepos}
               scope={store.scope}
               explicitRepo={explicitRepo}
               offline={offline}
@@ -1880,7 +2103,7 @@ export function AppShell({
         ) : (
           <Sidebar
             route={mainViewRoute}
-            repos={store.repos}
+            repos={orderedRepos}
             epics={store.epics}
             tasks={store.tasks}
             scope={store.scope}
@@ -2524,7 +2747,7 @@ export function AppShell({
           onPatchRepo(repoId, { ledger_remote: ledgerRemote })
         }
         onComplete={(repo) => {
-          onSelectScope(repo.id);
+          handleSelectScopeGuarded(repo.id);
           onPushToast(`Attached ${repo.name}`);
         }}
         onClose={() => setAttachOpen(false)}
@@ -2541,6 +2764,15 @@ export function AppShell({
           isWelcome: isFirstRunEmpty && mainViewRoute.kind !== "settings",
         }}
         onClose={closeShortcuts}
+      />
+
+      <RepoDock
+        state={repoDock}
+        repos={orderedRepos}
+        repoActivity={store.repoActivity}
+        currentScope={store.scope}
+        onCommit={commitRepoDockScope}
+        onCancel={closeRepoDock}
       />
 
       {pickerConfig && (

@@ -21,6 +21,7 @@ import {
   type StoreEvent,
 } from "./api";
 import { setActiveRepoColor } from "./appearance";
+import { loadRepoMru, recordScopeVisit, saveRepoMru } from "./repoOrder";
 import { loadUiPrefs, saveUiPrefs } from "./uiPrefs";
 
 export type RefreshLevel = "none" | "repos" | "lists" | "all";
@@ -92,16 +93,49 @@ export interface PatchTasksOptions {
 
 export type SseConnectionStatus = "connecting" | "connected" | "disconnected";
 
+export interface RepoActivity {
+  hasBlocked: boolean;
+  hasActiveAgent: boolean;
+}
+
+export function computeRepoActivity(
+  tasks: readonly TaskView[],
+): Record<string, RepoActivity> {
+  const map: Record<string, RepoActivity> = {};
+  const ensure = (repoId: string): RepoActivity => {
+    let entry = map[repoId];
+    if (!entry) {
+      entry = { hasBlocked: false, hasActiveAgent: false };
+      map[repoId] = entry;
+    }
+    return entry;
+  };
+  for (const task of tasks) {
+    if (task.status === "blocked") {
+      ensure(task.repo_id).hasBlocked = true;
+    } else if (
+      task.active_agent !== null &&
+      task.status !== "done" &&
+      task.status !== "cancelled"
+    ) {
+      ensure(task.repo_id).hasActiveAgent = true;
+    }
+  }
+  return map;
+}
+
 export interface StoreSnapshot {
   repos: RepoView[];
   epics: EpicView[];
   labels: LabelView[];
   tasks: TaskView[];
+  repoActivity: Record<string, RepoActivity>;
   activeTask: TaskDetail | null;
   activeTaskNotFound: boolean;
   activeEpic: EpicDetail | null;
   activeEpicNotFound: boolean;
   scope: string;
+  repoMru: string[];
   loaded: boolean;
   error: string | null;
   sseConnected: boolean;
@@ -255,20 +289,24 @@ export class TuhdooStore {
   private toastSeq = 0;
   private pendingWrites = 0;
   private deferredRefresh: RefreshLevel = "none";
+  private persistedScope: string | null;
 
   constructor(callbacks: StoreCallbacks = {}) {
     this.callbacks = callbacks;
     const prefs = loadUiPrefs();
+    this.persistedScope = prefs.lastRepo;
     this.snapshot = {
       repos: [],
       epics: [],
       labels: [],
       tasks: [],
+      repoActivity: {},
       activeTask: null,
       activeTaskNotFound: false,
       activeEpic: null,
       activeEpicNotFound: false,
       scope: prefs.lastRepo ?? "",
+      repoMru: loadRepoMru(),
       loaded: false,
       error: null,
       sseConnected: false,
@@ -279,6 +317,10 @@ export class TuhdooStore {
       syncingRepoIds: {},
       toasts: [],
     };
+  }
+
+  getPersistedScope(): string | null {
+    return loadUiPrefs().lastRepo ?? this.persistedScope;
   }
 
   setCallbacks(callbacks: StoreCallbacks): void {
@@ -377,6 +419,7 @@ export class TuhdooStore {
         epics: [],
         labels: [],
         tasks: [],
+        repoActivity: {},
         activeTask: null,
         activeTaskNotFound: false,
         activeEpic: null,
@@ -531,18 +574,30 @@ export class TuhdooStore {
       }
 
       const scopeParam = scope && scope !== "all" ? scope : undefined;
-      const [epics, labels, tasks] = await Promise.all([
+      const needCrossRepoActivity = Boolean(scopeParam && repos.length > 1);
+      const [epics, labels, tasks, crossBlocked, crossClaimed] = await Promise.all([
         api.listEpics(undefined, controller.signal),
         api.listLabels(scopeParam, controller.signal),
         api.listTasks({ repo: scopeParam }, controller.signal),
+        needCrossRepoActivity
+          ? api.listTasks({ status: "blocked" }, controller.signal)
+          : Promise.resolve<TaskView[]>([]),
+        needCrossRepoActivity
+          ? api.listTasks({ active_only: true }, controller.signal)
+          : Promise.resolve<TaskView[]>([]),
       ]);
       if (seq !== this.refreshSeq || controller.signal.aborted || this.pendingWrites > 0) return;
+
+      const repoActivity = needCrossRepoActivity
+        ? computeRepoActivity([...tasks, ...crossBlocked, ...crossClaimed])
+        : computeRepoActivity(tasks);
 
       this.emit({
         repos,
         epics,
         labels,
         tasks,
+        repoActivity,
         scope,
         loaded: true,
         error: null,
@@ -634,8 +689,18 @@ export class TuhdooStore {
       const updatedEpicTasks = nextActiveEpic.tasks.map((t) => updates.get(t.id) ?? t);
       nextActiveEpic = { ...nextActiveEpic, tasks: updatedEpicTasks };
     }
+    const scope = this.snapshot.scope;
+    const computed = computeRepoActivity(nextTasks);
+    const nextRepoActivity =
+      scope && scope !== "all"
+        ? {
+            ...this.snapshot.repoActivity,
+            [scope]: computed[scope] ?? { hasBlocked: false, hasActiveAgent: false },
+          }
+        : computed;
     this.emit({
       tasks: nextTasks,
+      repoActivity: nextRepoActivity,
       activeTask: nextActiveTask,
       activeEpic: nextActiveEpic,
     });
@@ -1174,15 +1239,26 @@ export class TuhdooStore {
   setScope(nextScope: string, options?: { persist?: boolean }): void {
     const trimmed = nextScope.trim();
     if (!trimmed) return;
+    const prevScope = this.snapshot.scope;
+    let nextMru = this.snapshot.repoMru;
     if (options?.persist !== false) {
+      this.persistedScope = trimmed;
       saveUiPrefs({ lastRepo: trimmed });
+      const storedMru = loadRepoMru();
+      const baseMru = storedMru.length > 0 ? storedMru : this.snapshot.repoMru;
+      const withPrev =
+        prevScope && prevScope !== trimmed ? recordScopeVisit(baseMru, prevScope) : baseMru;
+      nextMru = saveRepoMru(recordScopeVisit(withPrev, trimmed));
     }
     if (trimmed === this.snapshot.scope) {
       this.syncRepoIdentityColor(this.snapshot.repos, trimmed);
+      if (nextMru !== this.snapshot.repoMru) {
+        this.emit({ repoMru: nextMru });
+      }
       return;
     }
     this.syncRepoIdentityColor(this.snapshot.repos, trimmed);
-    this.emit({ scope: trimmed });
+    this.emit({ scope: trimmed, repoMru: nextMru });
     if (this.started && !this.snapshot.authRequired) {
       void this.runRefresh(this.snapshot.loaded ? "lists" : "all");
     }

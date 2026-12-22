@@ -312,6 +312,7 @@ export const api = {
   listTasks(
     params?: {
       repo?: string;
+      status?: string;
       q?: string;
       label?: string;
       exclude_label?: string;
@@ -321,6 +322,7 @@ export const api = {
   ): Promise<TaskView[]> {
     const sp = new URLSearchParams();
     if (params?.repo && params.repo !== "all") sp.set("repo", params.repo);
+    if (params?.status?.trim()) sp.set("status", params.status.trim());
     if (params?.q?.trim()) sp.set("q", params.q.trim());
     if (params?.label?.trim()) sp.set("label", params.label.trim());
     if (params?.exclude_label?.trim()) sp.set("exclude_label", params.exclude_label.trim());

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskDetail, TaskView } from "../types";
 import { AUTH_TOKEN_KEY, ApiError, api, getStoredAuthToken, parseSseEvent } from "./api";
+import { REPO_MRU_STORAGE_KEY } from "./repoOrder";
 import { TuhdooStore, buildUndoPatch, mergeRefreshLevel } from "./store";
 
 function createMemoryStorage(options?: { throwOnSet?: boolean }): Storage {
@@ -610,6 +611,116 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     statusCb?.(true);
     expect(store.getSnapshot().sseStatus).toBe("connected");
     expect(store.getSnapshot().sseConnected).toBe(true);
+
+    store.stop();
+  });
+
+  it("records MRU scope transitions on persisted setScope and falls back cleanly in private mode", () => {
+    const originalLocalDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    try {
+      const storage = createMemoryStorage();
+      Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+
+      const store = new TuhdooStore();
+      store.hydrateForTest({ scope: "alpha" });
+
+      // First persisted switch from alpha -> beta records both so alpha becomes slot 1 for ping-pong
+      store.setScope("beta", { persist: true });
+      expect(store.getSnapshot().scope).toBe("beta");
+      expect(store.getSnapshot().repoMru).toEqual(["beta", "alpha"]);
+      expect(JSON.parse(storage.getItem(REPO_MRU_STORAGE_KEY) ?? "[]")).toEqual(["beta", "alpha"]);
+
+      // Non-persisted route sync does not mutate MRU
+      store.setScope("gamma", { persist: false });
+      expect(store.getSnapshot().repoMru).toEqual(["beta", "alpha"]);
+
+      // Switching back to alpha puts gamma (current) at slot 1
+      store.setScope("alpha", { persist: true });
+      expect(store.getSnapshot().repoMru).toEqual(["alpha", "gamma", "beta"]);
+
+      // Works in-memory even if localStorage throws
+      const throwing = createMemoryStorage({ throwOnSet: true });
+      Object.defineProperty(globalThis, "localStorage", { value: throwing, configurable: true });
+      store.setScope("all", { persist: true });
+      expect(store.getPersistedScope()).toBe("all");
+      expect(store.getSnapshot().repoMru).toEqual(["all", "alpha", "gamma", "beta"]);
+    } finally {
+      if (originalLocalDesc) {
+        Object.defineProperty(globalThis, "localStorage", originalLocalDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+    }
+  });
+
+  it("populates cross-repo blocked and active-agent activity while scoped to a single repo", async () => {
+    vi.spyOn(api, "subscribeEvents").mockReturnValue(() => {});
+    vi.spyOn(api, "listRepos").mockResolvedValue([
+      {
+        id: "alpha",
+        name: "Alpha",
+        local_path: "/tmp/alpha",
+        prefix: "ALP",
+        color: "#2fe884",
+        ledger_remote: null,
+        labels: [],
+        sync: { head_oid: null, last_synced_at: null, last_error: null },
+      },
+      {
+        id: "beta",
+        name: "Beta",
+        local_path: "/tmp/beta",
+        prefix: "BET",
+        color: "#7c8aff",
+        ledger_remote: null,
+        labels: [],
+        sync: { head_oid: null, last_synced_at: null, last_error: null },
+      },
+    ]);
+    vi.spyOn(api, "listEpics").mockResolvedValue([]);
+    vi.spyOn(api, "listLabels").mockResolvedValue([]);
+    vi.spyOn(api, "listTasks").mockImplementation(async (params) => {
+      if (params?.repo === "alpha") {
+        return [makeTask({ id: "t-a1", repo_id: "alpha", status: "ready" })];
+      }
+      if (params?.status === "blocked") {
+        return [makeTask({ id: "t-b1", repo_id: "beta", status: "blocked" })];
+      }
+      if (params?.active_only) {
+        return [
+          makeTask({
+            id: "t-b2",
+            repo_id: "beta",
+            status: "in_progress",
+            active_agent: { name: "claude", machine: "mac", started_at: 1000 },
+          }),
+        ];
+      }
+      return [];
+    });
+
+    const store = new TuhdooStore();
+    store.hydrateForTest({ scope: "alpha" });
+    store.start();
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().loaded).toBe(true);
+    });
+
+    // Tasks are scoped to alpha, yet repoActivity reflects beta's blocked + active agent too
+    expect(store.getSnapshot().tasks.map((t) => t.id)).toEqual(["t-a1"]);
+    expect(store.getSnapshot().repoActivity).toEqual({
+      beta: { hasBlocked: true, hasActiveAgent: true },
+    });
+
+    // Local optimistic patch in alpha updates alpha's activity without wiping beta's
+    vi.spyOn(api, "patchTask").mockResolvedValueOnce(
+      asDetail(makeTask({ id: "t-a1", repo_id: "alpha", status: "blocked" })),
+    );
+    await store.patchTask("t-a1", { status: "blocked" });
+    expect(store.getSnapshot().repoActivity).toEqual({
+      alpha: { hasBlocked: true, hasActiveAgent: false },
+      beta: { hasBlocked: true, hasActiveAgent: true },
+    });
 
     store.stop();
   });

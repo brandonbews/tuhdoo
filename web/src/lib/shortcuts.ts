@@ -548,6 +548,7 @@ export function getShortcutModalSections(context: ShortcutModalContext): Shortcu
       { label: "Go to Now / Inbox / Active", keys: "G N / G I / G A" },
       { label: "Go to Epics / On hold / Done", keys: "G E / G H / G D" },
       { label: "Go to Settings", keys: "G S" },
+      { label: "Switch repository", keys: "⌥← / ⌥→ or \\" },
       { label: "Toggle sidebar", keys: "[" },
       { label: "Close popover, dialog, pane; clear selection", keys: "Esc" },
       { label: "Show or close shortcuts", keys: "?" },

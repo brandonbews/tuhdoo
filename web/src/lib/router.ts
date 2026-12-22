@@ -419,3 +419,99 @@ export function navigateRoute(
   navigateToUrl(url, options);
   return url;
 }
+
+export interface ScopeSwitchRouteInput {
+  route: AppRoute;
+  nextScope: string;
+  backgroundUrl?: string | null;
+  activeEpicRepoId?: string | null;
+}
+
+export interface ScopeSwitchRouteResult {
+  nextRoute: NavigableRoute | null;
+  replace?: boolean;
+  nextBackgroundUrl?: string | null;
+}
+
+export function resolveEpicRouteRepo(
+  route: EpicDetailRoute,
+  activeEpicRepoId?: string | null,
+): string | null {
+  if ("displayId" in route) return route.repo;
+  if (route.repo && route.repo !== "all") return route.repo;
+  return activeEpicRepoId ?? null;
+}
+
+export function resolveRouteForScopeChange({
+  route,
+  nextScope,
+  backgroundUrl = null,
+  activeEpicRepoId = null,
+}: ScopeSwitchRouteInput): ScopeSwitchRouteResult {
+  if (route.kind === "task") {
+    if (nextScope !== "all" && nextScope !== route.repo) {
+      if (!route.full && backgroundUrl) {
+        const bg = parseRoute(backgroundUrl);
+        if (bg.kind === "epic") {
+          const bgEpicRepo = resolveEpicRouteRepo(bg, activeEpicRepoId);
+          if (bgEpicRepo && bgEpicRepo !== nextScope) {
+            const hadExplicitRepo = !("displayId" in bg) && Boolean(bg.repo);
+            return {
+              nextRoute: hadExplicitRepo ? { kind: "epics", repo: nextScope } : { kind: "epics" },
+            };
+          }
+          return { nextRoute: bg };
+        }
+        if (bg.kind !== "not_found" && bg.kind !== "task") {
+          return {
+            nextRoute: bg.repo ? { ...bg, repo: nextScope } : bg,
+          };
+        }
+      }
+      return { nextRoute: { kind: "active" } };
+    }
+
+    if (!route.full && backgroundUrl) {
+      const bg = parseRoute(backgroundUrl);
+      if (
+        bg.kind !== "not_found" &&
+        bg.kind !== "task" &&
+        !(bg.kind === "epic" && "displayId" in bg) &&
+        bg.repo &&
+        bg.repo !== nextScope
+      ) {
+        return {
+          nextRoute: null,
+          nextBackgroundUrl: formatRoute({ ...bg, repo: nextScope }),
+        };
+      }
+    }
+    return { nextRoute: null };
+  }
+
+  if (route.kind === "epic") {
+    const epicRepo = resolveEpicRouteRepo(route, activeEpicRepoId);
+    if (nextScope !== "all" && epicRepo && nextScope !== epicRepo) {
+      const hadExplicitRepo = !("displayId" in route) && Boolean(route.repo);
+      return {
+        nextRoute: hadExplicitRepo ? { kind: "epics", repo: nextScope } : { kind: "epics" },
+      };
+    }
+    if (!("displayId" in route) && route.repo && route.repo !== nextScope) {
+      return {
+        nextRoute: { ...route, repo: nextScope },
+        replace: true,
+      };
+    }
+    return { nextRoute: null };
+  }
+
+  if (route.kind !== "not_found" && route.repo && route.repo !== nextScope) {
+    return {
+      nextRoute: { ...route, repo: nextScope },
+      replace: true,
+    };
+  }
+
+  return { nextRoute: null };
+}

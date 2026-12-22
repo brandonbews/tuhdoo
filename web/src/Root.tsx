@@ -14,6 +14,7 @@ import {
   navigateRoute,
   parseRoute,
   readBackgroundUrl,
+  resolveRouteForScopeChange,
   type AppRoute,
   type NavigableRoute,
 } from "./lib/router";
@@ -24,7 +25,6 @@ import {
   type PatchTasksOptions,
   type TaskPatchFields,
 } from "./lib/store";
-import { loadUiPrefs } from "./lib/uiPrefs";
 import type { EpicStatus, Priority, TaskStatus, TaskView } from "./types";
 
 const DevComponentSheet = import.meta.env.DEV
@@ -162,7 +162,7 @@ export function Root() {
       if (route.repo) {
         store.setScope(route.repo, { persist: false });
       } else {
-        const fallbackScope = loadUiPrefs().lastRepo ?? store.getSnapshot().repos[0]?.id ?? "";
+        const fallbackScope = store.getPersistedScope() ?? store.getSnapshot().repos[0]?.id ?? "";
         if (fallbackScope) {
           store.setScope(fallbackScope, { persist: false });
         }
@@ -187,26 +187,24 @@ export function Root() {
   const handleSelectScope = useCallback(
     (nextScope: string) => {
       store.setScope(nextScope, { persist: true });
-      if (route.kind === "task") {
-        if (nextScope !== "all" && nextScope !== route.repo) {
-          const fallback: NavigableRoute = { kind: "active", repo: nextScope };
-          navigateRoute(fallback);
-          setRoute(fallback);
-        }
+      const resolution = resolveRouteForScopeChange({
+        route,
+        nextScope,
+        backgroundUrl: route.kind === "task" ? readBackgroundUrl(window.history.state) : null,
+        activeEpicRepoId: store.getSnapshot().activeEpic?.repo_id ?? null,
+      });
+      if (resolution.nextRoute) {
+        navigateRoute(resolution.nextRoute, { replace: resolution.replace });
+        setRoute(resolution.nextRoute);
         return;
       }
-      if (route.kind === "epic") {
-        if ("displayId" in route && nextScope !== "all" && nextScope !== route.repo) {
-          const fallback: NavigableRoute = { kind: "epics", repo: nextScope };
-          navigateRoute(fallback);
-          setRoute(fallback);
-        }
-        return;
-      }
-      if (route.kind !== "not_found" && route.repo) {
-        const updated: NavigableRoute = { ...route, repo: nextScope };
-        navigateRoute(updated, { replace: true });
-        setRoute(updated);
+      if (resolution.nextBackgroundUrl) {
+        window.history.replaceState(
+          { backgroundUrl: resolution.nextBackgroundUrl },
+          "",
+          currentBrowserUrl(),
+        );
+        setBgHistoryVersion((v) => v + 1);
       }
     },
     [route, store],
