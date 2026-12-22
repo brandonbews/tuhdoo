@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -17,7 +18,7 @@ import {
   type PersistedAppearance,
 } from "../../lib/appearance";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
-import type { EpicView, TaskView } from "../../types";
+import type { EpicView, RepoView, TaskView } from "../../types";
 import {
   CheckIcon,
   ChevronIcon,
@@ -39,6 +40,7 @@ import {
   BotIcon,
 } from "../primitives/Icons";
 import { Kbd } from "../primitives/Kbd";
+import { RepoMonogram } from "../primitives/RepoBadge";
 import { useDialogFocus } from "./Picker";
 
 export type PaletteMode = "command" | "search";
@@ -51,11 +53,13 @@ export interface CommandPaletteProps {
   contextTask: TaskView | null;
   tasks: readonly TaskView[];
   epics: readonly EpicView[];
-  hasRepos: boolean;
+  repos: readonly RepoView[];
+  scope: string;
   explicitRepo?: string;
   appearance: AppearanceState;
   onUpdateAppearance: (patch: Partial<PersistedAppearance>) => void;
   onNavigate: (route: NavigableRoute) => void;
+  onSelectScope: (scope: string) => void;
   onOpenTask: (task: TaskView, full: boolean) => void;
   onOpenTaskPicker: (task: TaskView, field: "status" | "priority" | "epic" | "labels") => void;
   onReleaseClaim: (task: TaskView) => void;
@@ -98,6 +102,58 @@ function epicMatchesQuery(epic: EpicView, q: string): boolean {
   return false;
 }
 
+export interface RepoSwitchPaletteEntry {
+  id: string;
+  scope: string;
+  label: string;
+  prefix: string;
+  color: string | null;
+  selected: boolean;
+  isAll: boolean;
+}
+
+export function buildRepoSwitchEntries(
+  repos: readonly RepoView[],
+  scope: string,
+  query: string,
+): RepoSwitchPaletteEntry[] {
+  if (repos.length === 0) return [];
+  const q = query.trim().toLowerCase();
+  const entries: RepoSwitchPaletteEntry[] = [];
+
+  for (const repo of repos) {
+    const label = `Switch to ${repo.name}`;
+    const keywords = `switch repository repo ${repo.name} ${repo.prefix}`.toLowerCase();
+    if (!q || label.toLowerCase().includes(q) || keywords.includes(q)) {
+      entries.push({
+        id: `repo-${repo.id}`,
+        scope: repo.id,
+        label,
+        prefix: repo.prefix,
+        color: repo.color,
+        selected: scope === repo.id,
+        isAll: false,
+      });
+    }
+  }
+
+  const allLabel = "Switch to All repos";
+  const allKeywords = "switch repository repo all repositories";
+  if (!q || allLabel.toLowerCase().includes(q) || allKeywords.includes(q)) {
+    entries.push({
+      id: "repo-all",
+      scope: "all",
+      label: allLabel,
+      prefix: "ALL",
+      color: null,
+      selected: scope === "all",
+      isAll: true,
+    });
+  }
+
+  return entries;
+}
+
 export function CommandPalette({
   open,
   mode,
@@ -105,11 +161,13 @@ export function CommandPalette({
   contextTask,
   tasks,
   epics,
-  hasRepos,
+  repos,
+  scope,
   explicitRepo,
   appearance,
   onUpdateAppearance,
   onNavigate,
+  onSelectScope,
   onOpenTask,
   onOpenTaskPicker,
   onReleaseClaim,
@@ -119,6 +177,7 @@ export function CommandPalette({
   onOpenShortcuts,
   onClose,
 }: CommandPaletteProps) {
+  const hasRepos = repos.length > 0;
   const [query, setQuery] = useState(initialQuery);
   const [step, setStep] = useState<PaletteStep>(null);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -434,7 +493,29 @@ export function CommandPalette({
       return out;
     }
 
-    // 3. Appearance commands (nested steps)
+    // 3. Repositories (respects custom repo order)
+    for (const entry of buildRepoSwitchEntries(repos, scope, q)) {
+      out.push({
+        id: entry.id,
+        group: "Repositories",
+        label: entry.label,
+        selected: entry.selected,
+        icon: <RepoMonogram prefix={entry.prefix} color={entry.color} small />,
+        meta: entry.selected ? (
+          <CheckIcon size={12} />
+        ) : entry.isAll ? (
+          <span className="mono">{repos.length}</span>
+        ) : (
+          <span className="mono">{entry.prefix}</span>
+        ),
+        run: () => {
+          onClose();
+          onSelectScope(entry.scope);
+        },
+      });
+    }
+
+    // 4. Appearance commands (nested steps)
     const appearanceCmds: Array<{
       id: string;
       label: string;
@@ -519,7 +600,7 @@ export function CommandPalette({
       }
     }
 
-    // 4. Actions & Navigation
+    // 5. Actions & Navigation
     const withRepo = <T extends Exclude<NavigableRoute, { kind: "task" }>>(target: T): T =>
       explicitRepo ? { ...target, repo: explicitRepo } : target;
 
@@ -668,11 +749,14 @@ export function CommandPalette({
     contextTask,
     tasks,
     epics,
+    repos,
+    scope,
     hasRepos,
     explicitRepo,
     appearance,
     onUpdateAppearance,
     onNavigate,
+    onSelectScope,
     onOpenTask,
     onOpenTaskPicker,
     onReleaseClaim,
@@ -758,120 +842,186 @@ export function CommandPalette({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        ref={dialogRef}
-        className="modal-card palette-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={dialogLabel}
-        tabIndex={-1}
-      >
-        <div className="palette-head">
-          <SearchIcon size={15} />
-          {stepLabel && (
-            <button
-              type="button"
-              className="palette-crumb"
-              aria-label={`Back from ${stepLabel}`}
-              onClick={() => {
-                setStep(null);
-                setQuery("");
-                setActiveIdx(0);
-                inputRef.current?.focus();
-              }}
-            >
-              <ChevronIcon dir="left" size={10} />
-              <span>{stepLabel}</span>
-            </button>
-          )}
-          <input
-            ref={inputRef}
-            type="text"
-            className="palette-input"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={activeOptionId}
-            aria-autocomplete="list"
-            aria-label={dialogLabel}
-            placeholder={placeholder}
-            autoComplete="off"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIdx(0);
-            }}
-            onKeyDown={handleInputKeyDown}
-          />
-          <Kbd>Esc</Kbd>
-        </div>
-
-        <div id={listId} className="palette-list" role="listbox" aria-label={dialogLabel}>
-          {groups.length > 0 ? (
-            groups.map((group) => (
-              <div key={group.name} role="group" aria-label={group.name}>
-                <div className="palette-group-label" role="presentation">
-                  {group.name}
-                </div>
-                {group.entries.map(({ item, index }) => {
-                  const active = index === activeIdx;
-                  return (
-                    <button
-                      key={item.id}
-                      id={`${listId}-opt-${index}`}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={item.selected ?? active}
-                      className={`palette-item${active ? " is-active" : ""}`}
-                      onMouseEnter={() => setActiveIdx(index)}
-                      onClick={(e) => item.run(e.metaKey || e.ctrlKey)}
-                    >
-                      <span className="palette-item-icon">{item.icon}</span>
-                      <span className="truncate palette-item-label">{item.label}</span>
-                      <span className="palette-item-right">
-                        {item.meta && <span className="palette-item-meta">{item.meta}</span>}
-                        {item.kbd && <Kbd>{item.kbd}</Kbd>}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))
-          ) : (
-            <div className="picker-empty" role="presentation">
-              <SearchIcon size={16} />
-              <strong>
-                {mode === "search" ? "No matching tasks" : "No matching tasks or commands"}
-              </strong>
-              <span>Try another query or press Esc</span>
-            </div>
-          )}
-        </div>
-
-        <div className="palette-foot">
-          <span className="foot-hint">
-            <Kbd>↑</Kbd>
-            <Kbd>↓</Kbd> navigate · <Kbd>↵</Kbd> select
-            {step ? (
-              <>
-                {" "}
-                · <Kbd>⌫</Kbd> back
-              </>
-            ) : (
-              <>
-                {" "}
-                · <Kbd>⌘↵</Kbd> full page
-              </>
-            )}
-          </span>
-          <span className="foot-hint">
-            {items.length} {items.length === 1 ? "result" : "results"}
-          </span>
-        </div>
-      </div>
+      <CommandPaletteContent
+        dialogRef={dialogRef}
+        inputRef={inputRef}
+        dialogLabel={dialogLabel}
+        stepLabel={stepLabel}
+        placeholder={placeholder}
+        query={query}
+        listId={listId}
+        activeOptionId={activeOptionId}
+        activeIdx={activeIdx}
+        mode={mode}
+        hasStep={step !== null}
+        itemsCount={items.length}
+        groups={groups}
+        onBackFromStep={() => {
+          setStep(null);
+          setQuery("");
+          setActiveIdx(0);
+          inputRef.current?.focus();
+        }}
+        onQueryChange={(val) => {
+          setQuery(val);
+          setActiveIdx(0);
+        }}
+        onInputKeyDown={handleInputKeyDown}
+        onHoverIndex={setActiveIdx}
+      />
     </div>,
     document.body,
+  );
+}
+
+export interface CommandPaletteContentProps {
+  dialogRef?: RefObject<HTMLDivElement | null>;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  dialogLabel: string;
+  stepLabel: string | null;
+  placeholder: string;
+  query: string;
+  listId: string;
+  activeOptionId: string | undefined;
+  activeIdx: number;
+  mode: PaletteMode;
+  hasStep: boolean;
+  itemsCount: number;
+  groups: ReadonlyArray<{
+    name: string;
+    entries: ReadonlyArray<{ item: PaletteItem; index: number }>;
+  }>;
+  onBackFromStep: () => void;
+  onQueryChange: (value: string) => void;
+  onInputKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onHoverIndex: (index: number) => void;
+}
+
+export function CommandPaletteContent({
+  dialogRef,
+  inputRef,
+  dialogLabel,
+  stepLabel,
+  placeholder,
+  query,
+  listId,
+  activeOptionId,
+  activeIdx,
+  mode,
+  hasStep,
+  itemsCount,
+  groups,
+  onBackFromStep,
+  onQueryChange,
+  onInputKeyDown,
+  onHoverIndex,
+}: CommandPaletteContentProps) {
+  return (
+    <div
+      ref={dialogRef}
+      className="modal-card palette-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={dialogLabel}
+      tabIndex={-1}
+    >
+      <div className="palette-head">
+        <SearchIcon size={15} />
+        {stepLabel && (
+          <button
+            type="button"
+            className="palette-crumb"
+            aria-label={`Back from ${stepLabel}`}
+            onClick={onBackFromStep}
+          >
+            <ChevronIcon dir="left" size={10} />
+            <span>{stepLabel}</span>
+          </button>
+        )}
+        <input
+          ref={inputRef}
+          type="text"
+          className="palette-input"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
+          aria-label={dialogLabel}
+          placeholder={placeholder}
+          autoComplete="off"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          onKeyDown={onInputKeyDown}
+        />
+        <Kbd>Esc</Kbd>
+      </div>
+
+      <div id={listId} className="palette-list" role="listbox" aria-label={dialogLabel}>
+        {groups.length > 0 ? (
+          groups.map((group) => (
+            <div key={group.name} role="group" aria-label={group.name}>
+              <div className="palette-group-label" role="presentation">
+                {group.name}
+              </div>
+              {group.entries.map(({ item, index }) => {
+                const active = index === activeIdx;
+                return (
+                  <button
+                    key={item.id}
+                    id={`${listId}-opt-${index}`}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={active}
+                    aria-current={item.selected ? "true" : undefined}
+                    className={`palette-item${active ? " is-active" : ""}`}
+                    onMouseEnter={() => onHoverIndex(index)}
+                    onClick={(e) => item.run(e.metaKey || e.ctrlKey)}
+                  >
+                    <span className="palette-item-icon">{item.icon}</span>
+                    <span className="truncate palette-item-label">{item.label}</span>
+                    <span className="palette-item-right">
+                      {item.meta && <span className="palette-item-meta">{item.meta}</span>}
+                      {item.kbd && <Kbd>{item.kbd}</Kbd>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))
+        ) : (
+          <div className="picker-empty" role="presentation">
+            <SearchIcon size={16} />
+            <strong>
+              {mode === "search" ? "No matching tasks" : "No matching tasks or commands"}
+            </strong>
+            <span>Try another query or press Esc</span>
+          </div>
+        )}
+      </div>
+
+      <div className="palette-foot">
+        <span className="foot-hint">
+          <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd> navigate · <Kbd>↵</Kbd> select
+          {hasStep ? (
+            <>
+              {" "}
+              · <Kbd>⌫</Kbd> back
+            </>
+          ) : (
+            <>
+              {" "}
+              · <Kbd>⌘↵</Kbd> full page
+            </>
+          )}
+        </span>
+        <span className="foot-hint">
+          {itemsCount} {itemsCount === 1 ? "result" : "results"}
+        </span>
+      </div>
+    </div>
   );
 }
 

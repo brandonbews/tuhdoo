@@ -591,3 +591,16 @@ export function CopyIcon({ size = 12 }: { size?: number }) {
     </svg>
   );
 }
+
+export function GripIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="5.75" cy="4.25" r="1.15" fill="currentColor" />
+      <circle cx="10.25" cy="4.25" r="1.15" fill="currentColor" />
+      <circle cx="5.75" cy="8" r="1.15" fill="currentColor" />
+      <circle cx="10.25" cy="8" r="1.15" fill="currentColor" />
+      <circle cx="5.75" cy="11.75" r="1.15" fill="currentColor" />
+      <circle cx="10.25" cy="11.75" r="1.15" fill="currentColor" />
+    </svg>
+  );
+}

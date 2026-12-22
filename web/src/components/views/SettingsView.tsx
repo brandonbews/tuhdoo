@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type FormEvent,
   type MouseEvent,
 } from "react";
@@ -19,6 +20,12 @@ import {
   type FontProfileId,
   type PersistedAppearance,
 } from "../../lib/appearance";
+import {
+  isEffectiveRepoDrop,
+  placeRepoRelative,
+  resolveDropPosition,
+  type DropPosition,
+} from "../../lib/repoOrder";
 import {
   formatRoute,
   type NavigableRoute,
@@ -36,7 +43,7 @@ import {
 import { ConfirmDialog } from "../overlays/ConfirmDialog";
 import { Picker, type PickerOption } from "../overlays/Picker";
 import { Button } from "../primitives/Button";
-import { CheckIcon, ChevronIcon, PlusIcon, SidebarIcon } from "../primitives/Icons";
+import { CheckIcon, ChevronIcon, GripIcon, PlusIcon, SidebarIcon } from "../primitives/Icons";
 import { RepoBadge, RepoMonogram } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
 import { SwatchPicker, type SwatchOption } from "../primitives/SwatchPicker";
@@ -57,6 +64,9 @@ export interface SettingsViewProps {
     repoId: string,
     body: { color?: string | null; ledger_remote?: string | null },
   ) => Promise<RepoView>;
+  onMoveRepo: (repoId: string, delta: -1 | 1) => void;
+  onReorderRepos: (order: string[]) => void;
+  onResetRepoOrder: () => void;
   onUpsertLabel: (body: { repo: string; name: string; color?: string }) => Promise<LabelView>;
   onDeleteLabel: (repoId: string, name: string) => Promise<void>;
   onSignOut: () => void;
@@ -109,6 +119,50 @@ const FONT_PREVIEW_FAMILY: Record<FontProfileId, CSSProperties> = {
   },
 };
 
+const REPO_DRAG_MIME = "application/x-tuhdoo-repo-id";
+
+export interface RepoDropTarget {
+  repoId: string;
+  position: DropPosition;
+}
+
+export function resolveMoveFocusDirection(
+  delta: -1 | 1,
+  nextIndex: number,
+  totalRepos: number,
+): "up" | "down" {
+  if (delta === -1 && nextIndex === 0) return "down";
+  if (delta === 1 && nextIndex === totalRepos - 1) return "up";
+  return delta === -1 ? "up" : "down";
+}
+
+export function resolveRepoCardDragOver(
+  draggingRepoId: string | null,
+  orderedIds: readonly string[],
+  targetRepoId: string,
+  clientY: number,
+  rect: { top: number; height: number },
+): RepoDropTarget | null {
+  if (!draggingRepoId) return null;
+  const position = resolveDropPosition(clientY, rect);
+  if (!isEffectiveRepoDrop(orderedIds, draggingRepoId, targetRepoId, position)) {
+    return null;
+  }
+  return { repoId: targetRepoId, position };
+}
+
+export function resolveRepoCardDrop(
+  draggingRepoId: string | null,
+  orderedIds: readonly string[],
+  target: RepoDropTarget | null,
+): string[] | null {
+  if (!draggingRepoId || !target) return null;
+  if (!isEffectiveRepoDrop(orderedIds, draggingRepoId, target.repoId, target.position)) {
+    return null;
+  }
+  return placeRepoRelative(orderedIds, draggingRepoId, target.repoId, target.position);
+}
+
 function pluralTasks(count: number): string {
   return count === 1 ? "1 task" : `${count} tasks`;
 }
@@ -129,6 +183,9 @@ export function SettingsView({
   onOpenAttachRepo,
   onRetrySync,
   onPatchRepo,
+  onMoveRepo,
+  onReorderRepos,
+  onResetRepoOrder,
   onUpsertLabel,
   onDeleteLabel,
   onSignOut,
@@ -142,6 +199,12 @@ export function SettingsView({
   const [remoteDrafts, setRemoteDrafts] = useState<Record<string, string>>({});
   const [savingRemoteId, setSavingRemoteId] = useState<string | null>(null);
   const [savingColorId, setSavingColorId] = useState<string | null>(null);
+  const [draggingRepoId, setDraggingRepoId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<RepoDropTarget | null>(null);
+  const draggingRepoIdRef = useRef<string | null>(null);
+  const dropTargetRef = useRef<RepoDropTarget | null>(null);
+  const repoCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const moveBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const [labelRepoId, setLabelRepoId] = useState<string>(() =>
     store.scope && store.scope !== "all" ? store.scope : store.repos[0]?.id ?? "",
@@ -162,7 +225,23 @@ export function SettingsView({
   useEffect(() => {
     setLabelRepoPickerAnchor(null);
     setDeleteTarget(null);
+    draggingRepoIdRef.current = null;
+    dropTargetRef.current = null;
+    setDraggingRepoId(null);
+    setDropTarget(null);
   }, [overlayResetKey]);
+
+  useEffect(() => {
+    if (
+      draggingRepoId &&
+      (store.repos.length <= 1 || !store.repos.some((r) => r.id === draggingRepoId))
+    ) {
+      draggingRepoIdRef.current = null;
+      dropTargetRef.current = null;
+      setDraggingRepoId(null);
+      setDropTarget(null);
+    }
+  }, [draggingRepoId, store.repos]);
 
   // Reset label repo only when global scope actually changes or the selected repo disappears.
   useEffect(() => {
@@ -338,6 +417,119 @@ export function SettingsView({
     } catch {
       onPushToast("Couldn't copy error to clipboard");
     }
+  };
+
+  const canReorderRepos = store.repos.length > 1;
+
+  const handleMoveRepoClick = (repoId: string, delta: -1 | 1) => {
+    const curIdx = store.repos.findIndex((r) => r.id === repoId);
+    const nextIdx = curIdx + delta;
+    if (curIdx < 0 || nextIdx < 0 || nextIdx >= store.repos.length) return;
+
+    const dirKey = delta === -1 ? "up" : "down";
+    const clickedBtn = moveBtnRefs.current.get(`${repoId}:${dirKey}`) ?? null;
+    const wasFocused = typeof document !== "undefined" && document.activeElement === clickedBtn;
+
+    onMoveRepo(repoId, delta);
+
+    if (wasFocused && typeof window !== "undefined") {
+      const targetDir = resolveMoveFocusDirection(delta, nextIdx, store.repos.length);
+      window.requestAnimationFrame(() => {
+        moveBtnRefs.current.get(`${repoId}:${targetDir}`)?.focus();
+      });
+    }
+  };
+
+  const handleResetRepoOrder = () => {
+    onResetRepoOrder();
+    onPushToast("Reset repository order");
+  };
+
+  const updateDropTarget = (next: RepoDropTarget | null) => {
+    const cur = dropTargetRef.current;
+    if (cur?.repoId === next?.repoId && cur?.position === next?.position) return;
+    dropTargetRef.current = next;
+    setDropTarget(next);
+  };
+
+  const clearDragState = () => {
+    draggingRepoIdRef.current = null;
+    dropTargetRef.current = null;
+    setDraggingRepoId(null);
+    setDropTarget(null);
+  };
+
+  const commitRepoDrop = (target: RepoDropTarget | null) => {
+    const activeId = draggingRepoIdRef.current;
+    const orderedIds = store.repos.map((r) => r.id);
+    clearDragState();
+    const nextOrder = resolveRepoCardDrop(activeId, orderedIds, target);
+    if (nextOrder) {
+      onReorderRepos(nextOrder);
+    }
+  };
+
+  const handleRepoDragStart = (repoId: string, e: DragEvent<HTMLElement>) => {
+    draggingRepoIdRef.current = repoId;
+    setDraggingRepoId(repoId);
+    updateDropTarget(null);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(REPO_DRAG_MIME, repoId);
+    e.dataTransfer.setData("text/plain", repoId);
+    const cardEl = repoCardRefs.current.get(repoId);
+    if (cardEl && typeof e.dataTransfer.setDragImage === "function") {
+      const cardRect = cardEl.getBoundingClientRect();
+      const offsetX = Math.max(0, Math.min(cardRect.width, e.clientX - cardRect.left));
+      const offsetY = Math.max(0, Math.min(cardRect.height, e.clientY - cardRect.top));
+      e.dataTransfer.setDragImage(cardEl, offsetX, offsetY);
+    }
+  };
+
+  const handleRepoListDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!draggingRepoIdRef.current) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  };
+
+  const handleRepoListDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!draggingRepoIdRef.current) return;
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    updateDropTarget(null);
+  };
+
+  const handleRepoListDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!draggingRepoIdRef.current) return;
+    e.preventDefault();
+    commitRepoDrop(dropTargetRef.current);
+  };
+
+  const handleRepoDragOver = (targetRepoId: string, e: DragEvent<HTMLDivElement>) => {
+    const activeId = draggingRepoIdRef.current;
+    if (!activeId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    const nextTarget = resolveRepoCardDragOver(
+      activeId,
+      store.repos.map((r) => r.id),
+      targetRepoId,
+      e.clientY,
+      e.currentTarget.getBoundingClientRect(),
+    );
+    updateDropTarget(nextTarget);
+  };
+
+  const handleRepoDrop = (targetRepoId: string, e: DragEvent<HTMLDivElement>) => {
+    if (!draggingRepoIdRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const position = resolveDropPosition(e.clientY, e.currentTarget.getBoundingClientRect());
+    commitRepoDrop({ repoId: targetRepoId, position });
+  };
+
+  const handleRepoDragEnd = () => {
+    clearDragState();
   };
 
   const handleRecolorLabel = async (repo: RepoView, label: LabelView, hex: string | null) => {
@@ -626,10 +818,17 @@ export function SettingsView({
                     Attached local repositories and their Git ledger sync status.
                   </div>
                 </div>
-                <Button variant="secondary" size="sm" onClick={onOpenAttachRepo}>
-                  <PlusIcon size={12} />
-                  <span>Attach repo…</span>
-                </Button>
+                <div className="settings-sec-actions">
+                  {store.hasCustomRepoOrder && (
+                    <Button variant="ghost" size="sm" onClick={handleResetRepoOrder}>
+                      Reset order
+                    </Button>
+                  )}
+                  <Button variant="secondary" size="sm" onClick={onOpenAttachRepo}>
+                    <PlusIcon size={12} />
+                    <span>Attach repo…</span>
+                  </Button>
+                </div>
               </div>
 
               {store.repos.length === 0 ? (
@@ -638,16 +837,47 @@ export function SettingsView({
                   started.
                 </div>
               ) : (
-                store.repos.map((r) => {
+                <div
+                  className="repo-cards-list"
+                  onDragOver={canReorderRepos ? handleRepoListDragOver : undefined}
+                  onDragLeave={canReorderRepos ? handleRepoListDragLeave : undefined}
+                  onDrop={canReorderRepos ? handleRepoListDrop : undefined}
+                >
+                  {store.repos.map((r, idx) => {
                   const syncState = getRepoSyncState(r);
                   const syncing = Boolean(store.syncingRepoIds[r.id]);
                   const remoteDraft = remoteDrafts[r.id] ?? r.ledger_remote ?? "";
                   const remoteDirty = remoteDraft.trim() !== (r.ledger_remote ?? "");
+                  const isDragging = draggingRepoId === r.id;
+                  const dropPos = dropTarget?.repoId === r.id ? dropTarget.position : null;
 
                   return (
-                    <div key={r.id} className="setting-row-card" data-repo-card={r.id}>
+                    <div
+                      key={r.id}
+                      ref={(el) => {
+                        if (el) repoCardRefs.current.set(r.id, el);
+                        else repoCardRefs.current.delete(r.id);
+                      }}
+                      className={`setting-row-card repo-setting-card${isDragging ? " is-dragging" : ""}${dropPos === "before" ? " is-drop-before" : ""}${dropPos === "after" ? " is-drop-after" : ""}`}
+                      data-repo-card={r.id}
+                      onDragOver={canReorderRepos ? (e) => handleRepoDragOver(r.id, e) : undefined}
+                      onDrop={canReorderRepos ? (e) => handleRepoDrop(r.id, e) : undefined}
+                    >
                       <div className="repo-card-head">
                         <div className="repo-card-id">
+                          {canReorderRepos && (
+                            <span
+                              className="repo-drag-handle"
+                              draggable
+                              aria-hidden="true"
+                              title="Drag to reorder"
+                              data-repo-drag-handle={r.id}
+                              onDragStart={(e) => handleRepoDragStart(r.id, e)}
+                              onDragEnd={handleRepoDragEnd}
+                            >
+                              <GripIcon size={14} />
+                            </span>
+                          )}
                           <RepoBadge repo={r} showName={false} />
                           <div className="repo-card-text">
                             <strong className="repo-card-name">{r.name}</strong>
@@ -683,6 +913,44 @@ export function SettingsView({
                           >
                             Sync now
                           </Button>
+                          {canReorderRepos && (
+                            <div
+                              className="repo-reorder-btns"
+                              role="group"
+                              aria-label={`Reorder ${r.name}`}
+                            >
+                              <Tooltip label="Move up" placement="top">
+                                <button
+                                  ref={(el) => {
+                                    if (el) moveBtnRefs.current.set(`${r.id}:up`, el);
+                                    else moveBtnRefs.current.delete(`${r.id}:up`);
+                                  }}
+                                  type="button"
+                                  className="icon-btn repo-move-btn"
+                                  aria-label={`Move ${r.name} up`}
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveRepoClick(r.id, -1)}
+                                >
+                                  <ChevronIcon dir="up" size={12} />
+                                </button>
+                              </Tooltip>
+                              <Tooltip label="Move down" placement="top">
+                                <button
+                                  ref={(el) => {
+                                    if (el) moveBtnRefs.current.set(`${r.id}:down`, el);
+                                    else moveBtnRefs.current.delete(`${r.id}:down`);
+                                  }}
+                                  type="button"
+                                  className="icon-btn repo-move-btn"
+                                  aria-label={`Move ${r.name} down`}
+                                  disabled={idx === store.repos.length - 1}
+                                  onClick={() => handleMoveRepoClick(r.id, 1)}
+                                >
+                                  <ChevronIcon dir="down" size={12} />
+                                </button>
+                              </Tooltip>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -785,7 +1053,8 @@ export function SettingsView({
                       </form>
                     </div>
                   );
-                })
+                })}
+                </div>
               )}
             </section>
 
