@@ -310,6 +310,18 @@ export function Root() {
     [store],
   );
 
+  const handleMoveRepo = useCallback(
+    (repoId: string, delta: -1 | 1) => store.moveRepo(repoId, delta),
+    [store],
+  );
+
+  const handleReorderRepos = useCallback(
+    (order: string[]) => store.setRepoOrder(order),
+    [store],
+  );
+
+  const handleResetRepoOrder = useCallback(() => store.resetRepoOrder(), [store]);
+
   const handleAddTaskNote = useCallback(
     (
       taskId: string,
@@ -388,6 +400,9 @@ export function Root() {
       onAddEpicNote={handleAddEpicNote}
       onAttachRepo={handleAttachRepo}
       onPatchRepo={handlePatchRepo}
+      onMoveRepo={handleMoveRepo}
+      onReorderRepos={handleReorderRepos}
+      onResetRepoOrder={handleResetRepoOrder}
       onAddTaskNote={handleAddTaskNote}
       onSignOut={handleSignOut}
       onDismissToast={store.dismissToast}

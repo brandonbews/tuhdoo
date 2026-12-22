@@ -21,7 +21,19 @@ import {
   type StoreEvent,
 } from "./api";
 import { setActiveRepoColor } from "./appearance";
-import { loadRepoMru, recordScopeVisit, saveRepoMru } from "./repoOrder";
+import {
+  REPO_ORDER_STORAGE_KEY,
+  applyRepoOrder,
+  clearRepoOrder,
+  hasCustomRepoOrder,
+  loadRepoMru,
+  loadRepoOrder,
+  moveRepoInOrder,
+  pruneRepoOrder,
+  recordScopeVisit,
+  saveRepoMru,
+  saveRepoOrder,
+} from "./repoOrder";
 import { loadUiPrefs, saveUiPrefs } from "./uiPrefs";
 
 export type RefreshLevel = "none" | "repos" | "lists" | "all";
@@ -135,6 +147,8 @@ export interface StoreSnapshot {
   activeEpic: EpicDetail | null;
   activeEpicNotFound: boolean;
   scope: string;
+  repoOrder: string[];
+  hasCustomRepoOrder: boolean;
   repoMru: string[];
   loaded: boolean;
   error: string | null;
@@ -290,6 +304,7 @@ export class TuhdooStore {
   private pendingWrites = 0;
   private deferredRefresh: RefreshLevel = "none";
   private persistedScope: string | null;
+  private rawRepos: RepoView[] = [];
 
   constructor(callbacks: StoreCallbacks = {}) {
     this.callbacks = callbacks;
@@ -306,6 +321,8 @@ export class TuhdooStore {
       activeEpic: null,
       activeEpicNotFound: false,
       scope: prefs.lastRepo ?? "",
+      repoOrder: loadRepoOrder(),
+      hasCustomRepoOrder: false,
       repoMru: loadRepoMru(),
       loaded: false,
       error: null,
@@ -341,10 +358,43 @@ export class TuhdooStore {
     this.listeners.forEach((fn) => fn());
   }
 
+  private orderRepos(
+    rawRepos: readonly RepoView[],
+    order: readonly string[],
+  ): { repos: RepoView[]; hasCustomRepoOrder: boolean } {
+    return {
+      repos: applyRepoOrder(rawRepos, order),
+      hasCustomRepoOrder: hasCustomRepoOrder(rawRepos, order),
+    };
+  }
+
+  private handleStorageEvent = (e: StorageEvent): void => {
+    if (e.key !== REPO_ORDER_STORAGE_KEY && e.key !== null) return;
+    const nextOrder = loadRepoOrder();
+    const { repos, hasCustomRepoOrder: custom } = this.orderRepos(this.rawRepos, nextOrder);
+    this.emit({ repos, repoOrder: nextOrder, hasCustomRepoOrder: custom });
+  };
+
   /**
    * Seed snapshot state in unit tests without needing a live server.
    */
   hydrateForTest(patch: Partial<StoreSnapshot>): void {
+    const hasReposPatch = patch.repos !== undefined;
+    const hasOrderPatch = patch.repoOrder !== undefined;
+    if (hasReposPatch) {
+      this.rawRepos = [...patch.repos!];
+    }
+    if (hasReposPatch || hasOrderPatch) {
+      const nextOrder = hasOrderPatch ? [...patch.repoOrder!] : this.snapshot.repoOrder;
+      const { repos, hasCustomRepoOrder: custom } = this.orderRepos(this.rawRepos, nextOrder);
+      this.emit({
+        ...patch,
+        repos,
+        repoOrder: nextOrder,
+        hasCustomRepoOrder: patch.hasCustomRepoOrder ?? custom,
+      });
+      return;
+    }
     this.emit(patch);
   }
 
@@ -414,8 +464,10 @@ export class TuhdooStore {
       this.taskAbort = null;
       this.epicAbort?.abort();
       this.epicAbort = null;
+      this.rawRepos = [];
       this.emit({
         repos: [],
+        hasCustomRepoOrder: false,
         epics: [],
         labels: [],
         tasks: [],
@@ -435,6 +487,10 @@ export class TuhdooStore {
       });
     });
 
+    if (typeof window !== "undefined") {
+      window.addEventListener("storage", this.handleStorageEvent);
+    }
+
     this.connectSse();
     void this.runRefresh("all");
   }
@@ -442,6 +498,9 @@ export class TuhdooStore {
   stop(): void {
     if (!this.started) return;
     this.started = false;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", this.handleStorageEvent);
+    }
     setUnauthorizedHandler(null);
     this.stopSse();
     this.clearCoalesceTimer();
@@ -563,11 +622,29 @@ export class TuhdooStore {
       let scope = this.snapshot.scope;
 
       if (effectiveLevel === "repos" || effectiveLevel === "all" || !this.snapshot.loaded) {
-        repos = await api.listRepos(controller.signal);
+        const fetchedRepos = await api.listRepos(controller.signal);
         if (seq !== this.refreshSeq || controller.signal.aborted) return;
+        this.rawRepos = fetchedRepos;
+        let nextOrder = this.snapshot.repoOrder;
+        if (fetchedRepos.length > 0 && nextOrder.length > 0) {
+          const pruned = pruneRepoOrder(fetchedRepos, nextOrder);
+          if (pruned.length === 0 || !hasCustomRepoOrder(fetchedRepos, pruned)) {
+            clearRepoOrder();
+            nextOrder = [];
+          } else if (pruned.length !== nextOrder.length) {
+            nextOrder = saveRepoOrder(pruned);
+          }
+        }
+        const ordered = this.orderRepos(fetchedRepos, nextOrder);
+        repos = ordered.repos;
         scope = this.resolveScope(repos, scope);
         this.syncRepoIdentityColor(repos, scope);
-        this.emit({ repos, scope });
+        this.emit({
+          repos,
+          repoOrder: nextOrder,
+          hasCustomRepoOrder: ordered.hasCustomRepoOrder,
+          scope,
+        });
         if (effectiveLevel === "repos" && this.snapshot.loaded) {
           return;
         }
@@ -593,7 +670,6 @@ export class TuhdooStore {
         : computeRepoActivity(tasks);
 
       this.emit({
-        repos,
         epics,
         labels,
         tasks,
@@ -1000,7 +1076,7 @@ export class TuhdooStore {
           )
         : [...this.snapshot.labels, label];
     }
-    const nextRepos = this.snapshot.repos.map((r) => {
+    this.rawRepos = this.rawRepos.map((r) => {
       if (r.id !== label.repo_id) return r;
       const existsInRepo = r.labels.some((l) => l.name === label.name);
       return {
@@ -1010,6 +1086,7 @@ export class TuhdooStore {
           : [...r.labels, label],
       };
     });
+    const { repos: nextRepos } = this.orderRepos(this.rawRepos, this.snapshot.repoOrder);
     this.emit({ labels: nextLabels, repos: nextRepos });
     this.scheduleRefresh("all");
     return label;
@@ -1017,9 +1094,10 @@ export class TuhdooStore {
 
   async deleteLabel(repoId: string, name: string): Promise<void> {
     await api.deleteLabel(repoId, name);
-    const nextRepos = this.snapshot.repos.map((r) =>
+    this.rawRepos = this.rawRepos.map((r) =>
       r.id === repoId ? { ...r, labels: r.labels.filter((l) => l.name !== name) } : r,
     );
+    const { repos: nextRepos } = this.orderRepos(this.rawRepos, this.snapshot.repoOrder);
     const nextTasks = this.snapshot.tasks.map((t) =>
       t.repo_id === repoId && t.labels.includes(name)
         ? { ...t, labels: t.labels.filter((l) => l !== name) }
@@ -1176,13 +1254,17 @@ export class TuhdooStore {
 
   async attachRepo(path: string): Promise<RepoView> {
     const repo = await api.attachRepo(path);
-    const exists = this.snapshot.repos.some((r) => r.id === repo.id);
-    const nextRepos = exists
-      ? this.snapshot.repos.map((r) => (r.id === repo.id ? repo : r))
-      : [...this.snapshot.repos, repo];
+    const exists = this.rawRepos.some((r) => r.id === repo.id);
+    this.rawRepos = exists
+      ? this.rawRepos.map((r) => (r.id === repo.id ? repo : r))
+      : [...this.rawRepos, repo];
+    const { repos: nextRepos, hasCustomRepoOrder: custom } = this.orderRepos(
+      this.rawRepos,
+      this.snapshot.repoOrder,
+    );
     const nextScope = this.snapshot.scope || repo.id;
     this.syncRepoIdentityColor(nextRepos, nextScope);
-    this.emit({ repos: nextRepos, scope: nextScope });
+    this.emit({ repos: nextRepos, hasCustomRepoOrder: custom, scope: nextScope });
     this.scheduleRefresh("all");
     return repo;
   }
@@ -1192,11 +1274,59 @@ export class TuhdooStore {
     body: { color?: string | null; ledger_remote?: string | null },
   ): Promise<RepoView> {
     const updated = await api.patchRepo(repoId, body);
-    const nextRepos = this.snapshot.repos.map((r) => (r.id === updated.id ? updated : r));
+    this.rawRepos = this.rawRepos.map((r) => (r.id === updated.id ? updated : r));
+    const { repos: nextRepos } = this.orderRepos(this.rawRepos, this.snapshot.repoOrder);
     this.syncRepoIdentityColor(nextRepos, this.snapshot.scope);
     this.emit({ repos: nextRepos });
     this.scheduleRefresh("repos");
     return updated;
+  }
+
+  setRepoOrder(order: readonly string[]): void {
+    const nextOrder =
+      this.rawRepos.length > 0
+        ? applyRepoOrder(this.rawRepos, order).map((r) => r.id)
+        : order.filter((id) => typeof id === "string" && id.trim().length > 0);
+    const custom = hasCustomRepoOrder(this.rawRepos, nextOrder);
+    let persistedOrder: string[];
+    if ((this.rawRepos.length > 0 && !custom) || nextOrder.length === 0) {
+      clearRepoOrder();
+      persistedOrder = [];
+    } else {
+      persistedOrder = saveRepoOrder(nextOrder);
+    }
+    const { repos, hasCustomRepoOrder: nextCustom } = this.orderRepos(
+      this.rawRepos,
+      persistedOrder,
+    );
+    this.emit({
+      repos,
+      repoOrder: persistedOrder,
+      hasCustomRepoOrder: nextCustom,
+    });
+  }
+
+  moveRepo(repoId: string, delta: -1 | 1): void {
+    if (this.rawRepos.length <= 1) return;
+    const currentIds = this.snapshot.repos.map((r) => r.id);
+    const nextOrder = moveRepoInOrder(this.rawRepos, this.snapshot.repoOrder, repoId, delta);
+    if (
+      nextOrder.length === currentIds.length &&
+      nextOrder.every((id, i) => id === currentIds[i])
+    ) {
+      return;
+    }
+    this.setRepoOrder(nextOrder);
+  }
+
+  resetRepoOrder(): void {
+    clearRepoOrder();
+    const repos = [...this.rawRepos];
+    this.emit({
+      repos,
+      repoOrder: [],
+      hasCustomRepoOrder: false,
+    });
   }
 
   async addTaskNote(

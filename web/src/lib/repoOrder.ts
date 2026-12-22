@@ -49,6 +49,15 @@ export function saveRepoOrder(order: readonly string[]): string[] {
   return saveStringList(REPO_ORDER_STORAGE_KEY, order);
 }
 
+export function clearRepoOrder(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(REPO_ORDER_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors (private mode, restricted storage).
+  }
+}
+
 export function loadRepoMru(): string[] {
   return loadStringList(REPO_MRU_STORAGE_KEY);
 }
@@ -85,6 +94,104 @@ export function applyRepoOrder<T extends Pick<RepoView, "id">>(
     }
   }
   return ordered;
+}
+
+export function pruneRepoOrder(
+  repos: readonly Pick<RepoView, "id">[],
+  savedOrder: readonly string[],
+): string[] {
+  const clean = sanitizeStringList(savedOrder);
+  if (repos.length === 0 || clean.length === 0) return clean;
+  const valid = new Set(repos.map((r) => r.id));
+  return clean.filter((id) => valid.has(id));
+}
+
+export function hasCustomRepoOrder(
+  defaultRepos: readonly Pick<RepoView, "id">[],
+  savedOrder: readonly string[],
+): boolean {
+  if (defaultRepos.length <= 1 || savedOrder.length === 0) return false;
+  const ordered = applyRepoOrder(defaultRepos, savedOrder);
+  for (let i = 0; i < defaultRepos.length; i++) {
+    if (ordered[i].id !== defaultRepos[i].id) return true;
+  }
+  return false;
+}
+
+export function reorderRepoIds(
+  currentIds: readonly string[],
+  fromIndex: number,
+  toIndex: number,
+): string[] {
+  const clean = sanitizeStringList(currentIds);
+  if (
+    fromIndex < 0 ||
+    fromIndex >= clean.length ||
+    toIndex < 0 ||
+    toIndex >= clean.length ||
+    fromIndex === toIndex
+  ) {
+    return clean;
+  }
+  const next = [...clean];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function moveRepoInOrder(
+  repos: readonly Pick<RepoView, "id">[],
+  savedOrder: readonly string[],
+  repoId: string,
+  delta: -1 | 1,
+): string[] {
+  const orderedIds = applyRepoOrder(repos, savedOrder).map((r) => r.id);
+  const idx = orderedIds.indexOf(repoId);
+  if (idx < 0) return orderedIds;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= orderedIds.length) return orderedIds;
+  return reorderRepoIds(orderedIds, idx, targetIdx);
+}
+
+export type DropPosition = "before" | "after";
+
+export function resolveDropPosition(
+  clientY: number,
+  rect: { top: number; height: number },
+): DropPosition {
+  return clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+export function placeRepoRelative(
+  orderedIds: readonly string[],
+  draggedId: string,
+  targetId: string,
+  position: DropPosition,
+): string[] {
+  const clean = sanitizeStringList(orderedIds);
+  if (!draggedId || !targetId || draggedId === targetId) return clean;
+  if (!clean.includes(draggedId) || !clean.includes(targetId)) return clean;
+
+  const withoutDragged = clean.filter((id) => id !== draggedId);
+  const targetIdx = withoutDragged.indexOf(targetId);
+  const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+  withoutDragged.splice(insertIdx, 0, draggedId);
+  return withoutDragged;
+}
+
+export function isEffectiveRepoDrop(
+  orderedIds: readonly string[],
+  draggedId: string,
+  targetId: string,
+  position: DropPosition,
+): boolean {
+  const clean = sanitizeStringList(orderedIds);
+  const next = placeRepoRelative(clean, draggedId, targetId, position);
+  if (next.length !== clean.length) return false;
+  for (let i = 0; i < next.length; i++) {
+    if (next[i] !== clean[i]) return true;
+  }
+  return false;
 }
 
 export function recordScopeVisit(mru: readonly string[], scope: string): string[] {

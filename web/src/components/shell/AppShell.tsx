@@ -10,12 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { AppearanceState, PersistedAppearance } from "../../lib/appearance";
-import {
-  applyRepoOrder,
-  buildDockScopes,
-  loadRepoMru,
-  loadRepoOrder,
-} from "../../lib/repoOrder";
+import { buildDockScopes, loadRepoMru } from "../../lib/repoOrder";
 import {
   currentBrowserUrl,
   formatRoute,
@@ -217,6 +212,9 @@ interface AppShellProps {
     repoId: string,
     body: { color?: string | null; ledger_remote?: string | null },
   ) => Promise<RepoView>;
+  onMoveRepo: (repoId: string, delta: -1 | 1) => void;
+  onReorderRepos: (order: string[]) => void;
+  onResetRepoOrder: () => void;
   onAddTaskNote: (
     taskId: string,
     body: { repo?: string; actor?: string; is_agent?: boolean; body: string },
@@ -352,6 +350,9 @@ export function AppShell({
   onAddEpicNote,
   onAttachRepo,
   onPatchRepo,
+  onMoveRepo,
+  onReorderRepos,
+  onResetRepoOrder,
   onAddTaskNote,
   onSignOut,
   onDismissToast,
@@ -487,10 +488,6 @@ export function AppShell({
     }
   }, [isPhone, mobileMoreOpen, mobileSelectMode]);
 
-  const orderedRepos = useMemo(
-    () => applyRepoOrder(store.repos, loadRepoOrder()),
-    [store.repos],
-  );
   const hasRepos = store.repos.length > 0;
   const openTask: TaskDetailModel | null = store.activeTask;
   const isFirstRunEmpty =
@@ -838,7 +835,7 @@ export function AppShell({
     authRequired: store.authRequired,
     overlayOpen: false,
     currentScope: store.scope,
-    orderedRepos,
+    repos: store.repos,
     repoMru: store.repoMru,
     commitScope: commitRepoDockScope,
     clearChord,
@@ -847,7 +844,7 @@ export function AppShell({
     authRequired: store.authRequired,
     overlayOpen: Boolean(anyModalOpen || anyPopoverOpen || tabletDrawerOpen),
     currentScope: store.scope,
-    orderedRepos,
+    repos: store.repos,
     repoMru: store.repoMru,
     commitScope: commitRepoDockScope,
     clearChord,
@@ -871,7 +868,7 @@ export function AppShell({
       const guard = repoDockGuardRef.current;
       const storedMru = loadRepoMru();
       const mru = storedMru.length > 0 ? storedMru : guard.repoMru;
-      return buildDockScopes(guard.orderedRepos, guard.currentScope, mru);
+      return buildDockScopes(guard.repos, guard.currentScope, mru);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2079,7 +2076,7 @@ export function AppShell({
         {isPhone ? (
           !isFullTask && !phoneTaskOverlayOpen ? (
             <MobileHeader
-              repos={orderedRepos}
+              repos={store.repos}
               scope={store.scope}
               explicitRepo={explicitRepo}
               offline={offline}
@@ -2103,7 +2100,7 @@ export function AppShell({
         ) : (
           <Sidebar
             route={mainViewRoute}
-            repos={orderedRepos}
+            repos={store.repos}
             epics={store.epics}
             tasks={store.tasks}
             scope={store.scope}
@@ -2366,6 +2363,9 @@ export function AppShell({
                 onOpenAttachRepo={() => setAttachOpen(true)}
                 onRetrySync={onRetrySync}
                 onPatchRepo={onPatchRepo}
+                onMoveRepo={onMoveRepo}
+                onReorderRepos={onReorderRepos}
+                onResetRepoOrder={onResetRepoOrder}
                 onUpsertLabel={onUpsertLabel}
                 onDeleteLabel={onDeleteLabel}
                 onSignOut={onSignOut}
@@ -2701,11 +2701,13 @@ export function AppShell({
             ? store.epics
             : store.epics.filter((e) => e.repo_id === store.scope)
         }
-        hasRepos={hasRepos}
+        repos={store.repos}
+        scope={store.scope}
         explicitRepo={explicitRepo}
         appearance={appearance}
         onUpdateAppearance={onUpdateAppearance}
         onNavigate={(target) => void navigateGuarded(target)}
+        onSelectScope={handleSelectScopeGuarded}
         onOpenTask={handleOpenTask}
         onOpenTaskPicker={(task, field) => handleOpenTaskPicker(task, field, null)}
         onReleaseClaim={handleReleaseClaim}
@@ -2768,7 +2770,7 @@ export function AppShell({
 
       <RepoDock
         state={repoDock}
-        repos={orderedRepos}
+        repos={store.repos}
         repoActivity={store.repoActivity}
         currentScope={store.scope}
         onCommit={commitRepoDockScope}

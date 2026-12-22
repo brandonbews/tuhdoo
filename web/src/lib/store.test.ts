@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskDetail, TaskView } from "../types";
 import { AUTH_TOKEN_KEY, ApiError, api, getStoredAuthToken, parseSseEvent } from "./api";
-import { REPO_MRU_STORAGE_KEY } from "./repoOrder";
+import { REPO_MRU_STORAGE_KEY, REPO_ORDER_STORAGE_KEY } from "./repoOrder";
 import { TuhdooStore, buildUndoPatch, mergeRefreshLevel } from "./store";
 
 function createMemoryStorage(options?: { throwOnSet?: boolean }): Storage {
@@ -723,5 +723,223 @@ describe("TuhdooStore optimistic writes, rollback, Retry, and Undo", () => {
     });
 
     store.stop();
+  });
+
+  it("loads, moves, reorders, resets, and persists custom repo ordering cleanly", () => {
+    const originalLocalDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const makeRepo = (id: string, name: string, prefix: string) => ({
+      id,
+      name,
+      local_path: `/tmp/${id}`,
+      prefix,
+      color: null,
+      ledger_remote: null,
+      labels: [],
+      sync: { head_oid: null, last_synced_at: null, last_error: null },
+    });
+    const rawRepos = [
+      makeRepo("alpha", "Alpha", "ALP"),
+      makeRepo("beta", "Beta", "BET"),
+      makeRepo("gamma", "Gamma", "GAM"),
+    ];
+
+    try {
+      const storage = createMemoryStorage();
+      storage.setItem(REPO_ORDER_STORAGE_KEY, JSON.stringify(["gamma", "alpha"]));
+      Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+
+      const store = new TuhdooStore();
+      store.hydrateForTest({ repos: rawRepos, loaded: true, scope: "all" });
+
+      // Saved order applied on hydration; newly seen repo "beta" appended to end
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["gamma", "alpha", "beta"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+
+      // Move beta up one slot -> [gamma, beta, alpha]
+      store.moveRepo("beta", -1);
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["gamma", "beta", "alpha"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+      expect(JSON.parse(storage.getItem(REPO_ORDER_STORAGE_KEY) ?? "[]")).toEqual([
+        "gamma",
+        "beta",
+        "alpha",
+      ]);
+
+      // Out-of-bounds move is a no-op
+      store.moveRepo("gamma", -1);
+      store.moveRepo("alpha", 1);
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["gamma", "beta", "alpha"]);
+
+      // Reordering back into exact daemon order clears custom state and storage key
+      store.setRepoOrder(["alpha", "beta", "gamma"]);
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["alpha", "beta", "gamma"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(false);
+      expect(storage.getItem(REPO_ORDER_STORAGE_KEY)).toBeNull();
+
+      // Custom drag-and-drop reorder then resetRepoOrder restores daemon order
+      store.setRepoOrder(["beta", "gamma", "alpha"]);
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["beta", "gamma", "alpha"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+      expect(JSON.parse(storage.getItem(REPO_ORDER_STORAGE_KEY) ?? "[]")).toEqual([
+        "beta",
+        "gamma",
+        "alpha",
+      ]);
+
+      store.resetRepoOrder();
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["alpha", "beta", "gamma"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(false);
+      expect(storage.getItem(REPO_ORDER_STORAGE_KEY)).toBeNull();
+    } finally {
+      if (originalLocalDesc) {
+        Object.defineProperty(globalThis, "localStorage", originalLocalDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+    }
+  });
+
+  it("reconciles detached and newly attached repos on refresh, preserves custom order across attachRepo, and syncs across tabs", async () => {
+    const originalLocalDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const makeRepo = (id: string, name: string, prefix: string) => ({
+      id,
+      name,
+      local_path: `/tmp/${id}`,
+      prefix,
+      color: null,
+      ledger_remote: null,
+      labels: [],
+      sync: { head_oid: null, last_synced_at: null, last_error: null },
+    });
+
+    const storageListeners = new Set<(e: StorageEvent) => void>();
+    const fakeWindow = {
+      addEventListener(type: string, fn: (e: StorageEvent) => void) {
+        if (type === "storage") storageListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: (e: StorageEvent) => void) {
+        if (type === "storage") storageListeners.delete(fn);
+      },
+    };
+
+    try {
+      const storage = createMemoryStorage();
+      storage.setItem(REPO_ORDER_STORAGE_KEY, JSON.stringify(["gamma", "detached", "alpha"]));
+      Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+      Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
+
+      vi.spyOn(api, "subscribeEvents").mockReturnValue(() => {});
+      vi.spyOn(api, "listRepos").mockResolvedValue([
+        makeRepo("alpha", "Alpha", "ALP"),
+        makeRepo("beta", "Beta", "BET"),
+        makeRepo("gamma", "Gamma", "GAM"),
+      ]);
+      vi.spyOn(api, "listEpics").mockResolvedValue([]);
+      vi.spyOn(api, "listLabels").mockResolvedValue([]);
+      vi.spyOn(api, "listTasks").mockResolvedValue([]);
+
+      const store = new TuhdooStore();
+      store.start();
+      await vi.waitFor(() => {
+        expect(store.getSnapshot().loaded).toBe(true);
+      });
+
+      // Detached repo pruned from storage; new repo "beta" appended cleanly
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["gamma", "alpha", "beta"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+      expect(JSON.parse(storage.getItem(REPO_ORDER_STORAGE_KEY) ?? "[]")).toEqual([
+        "gamma",
+        "alpha",
+      ]);
+
+      // Attaching a new repo appends it to the end without corrupting custom order
+      vi.spyOn(api, "attachRepo").mockResolvedValueOnce(makeRepo("delta", "Delta", "DEL"));
+      await store.attachRepo("/tmp/delta");
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual([
+        "gamma",
+        "alpha",
+        "beta",
+        "delta",
+      ]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+
+      // Repo metadata & label mutations preserve custom repo order
+      vi.spyOn(api, "patchRepo").mockResolvedValueOnce({
+        ...makeRepo("alpha", "Alpha", "ALP"),
+        color: "#2fe884",
+      });
+      await store.patchRepo("alpha", { color: "#2fe884" });
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual([
+        "gamma",
+        "alpha",
+        "beta",
+        "delta",
+      ]);
+
+      vi.spyOn(api, "upsertLabel").mockResolvedValueOnce({
+        repo_id: "alpha",
+        name: "web",
+        color: "#3b82f6",
+        task_count: 0,
+      });
+      await store.upsertLabel({ repo: "alpha", name: "web", color: "#3b82f6" });
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual([
+        "gamma",
+        "alpha",
+        "beta",
+        "delta",
+      ]);
+
+      vi.spyOn(api, "deleteLabel").mockResolvedValueOnce({ ok: true });
+      await store.deleteLabel("alpha", "web");
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual([
+        "gamma",
+        "alpha",
+        "beta",
+        "delta",
+      ]);
+
+      // Detaching the only reordered repo clears stale non-custom order from localStorage on refresh
+      vi.spyOn(api, "listRepos").mockResolvedValueOnce([
+        makeRepo("alpha", "Alpha", "ALP"),
+        makeRepo("beta", "Beta", "BET"),
+        makeRepo("delta", "Delta", "DEL"),
+      ]);
+      await store.runRefresh("repos");
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["alpha", "beta", "delta"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(false);
+      expect(storage.getItem(REPO_ORDER_STORAGE_KEY)).toBeNull();
+
+      // Cross-tab storage update refreshes ordering live
+      storage.setItem(REPO_ORDER_STORAGE_KEY, JSON.stringify(["delta", "beta", "alpha"]));
+      storageListeners.forEach((fn) =>
+        fn({ key: REPO_ORDER_STORAGE_KEY } as StorageEvent),
+      );
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["delta", "beta", "alpha"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(true);
+
+      // Cross-tab reset clears custom order live
+      storage.removeItem(REPO_ORDER_STORAGE_KEY);
+      storageListeners.forEach((fn) =>
+        fn({ key: REPO_ORDER_STORAGE_KEY } as StorageEvent),
+      );
+      expect(store.getSnapshot().repos.map((r) => r.id)).toEqual(["alpha", "beta", "delta"]);
+      expect(store.getSnapshot().hasCustomRepoOrder).toBe(false);
+
+      store.stop();
+      expect(storageListeners.size).toBe(0);
+    } finally {
+      if (originalLocalDesc) {
+        Object.defineProperty(globalThis, "localStorage", originalLocalDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+      if (originalWindowDesc) {
+        Object.defineProperty(globalThis, "window", originalWindowDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).window;
+      }
+    }
   });
 });

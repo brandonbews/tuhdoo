@@ -6280,9 +6280,17 @@ button.kpi-pill.is-warn:hover {
   min-width: 0;
 }
 
-.settings-sec-head > div {
+.settings-sec-head > div:first-child {
   min-width: 0;
   flex: 1 1 200px;
+}
+
+.settings-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .settings-sec-head .prop-pill {
@@ -6543,6 +6551,101 @@ button.kpi-pill.is-warn:hover {
 }
 
 /* Repositories settings */
+.repo-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.repo-setting-card {
+  position: relative;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.repo-setting-card.is-dragging {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
+.repo-setting-card.is-drop-before,
+.repo-setting-card.is-drop-after {
+  border-color: var(--accent-border);
+}
+
+.repo-setting-card.is-drop-before::before,
+.repo-setting-card.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  pointer-events: none;
+}
+
+.repo-setting-card.is-drop-before::before {
+  top: -8px;
+}
+
+.repo-setting-card.is-drop-after::after {
+  bottom: -8px;
+}
+
+.repo-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 28px;
+  margin-left: -4px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-subtle);
+  cursor: grab;
+  flex-shrink: 0;
+  user-select: none;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.repo-drag-handle:hover {
+  color: var(--fg-primary);
+  background: var(--bg-hover);
+}
+
+.repo-drag-handle:active {
+  cursor: grabbing;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .repo-drag-handle {
+    display: none;
+  }
+}
+
+.repo-reorder-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.repo-move-btn {
+  width: 24px;
+  height: 24px;
+}
+
 .repo-card-head {
   display: flex;
   align-items: center;

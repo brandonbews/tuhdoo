@@ -4,9 +4,17 @@ import {
   REPO_ORDER_STORAGE_KEY,
   applyRepoOrder,
   buildDockScopes,
+  clearRepoOrder,
+  hasCustomRepoOrder,
+  isEffectiveRepoDrop,
   loadRepoMru,
   loadRepoOrder,
+  moveRepoInOrder,
+  placeRepoRelative,
+  pruneRepoOrder,
   recordScopeVisit,
+  reorderRepoIds,
+  resolveDropPosition,
   saveRepoMru,
   saveRepoOrder,
 } from "./repoOrder";
@@ -57,6 +65,116 @@ describe("applyRepoOrder", () => {
     const copy = [...REPOS];
     applyRepoOrder(copy, ["gamma", "beta", "alpha"]);
     expect(copy.map((r) => r.id)).toEqual(["alpha", "beta", "gamma"]);
+  });
+});
+
+describe("pruneRepoOrder and hasCustomRepoOrder", () => {
+  it("prunes detached repos while preserving saved relative order", () => {
+    expect(pruneRepoOrder(REPOS, ["gamma", "detached", "alpha", "gamma"])).toEqual([
+      "gamma",
+      "alpha",
+    ]);
+    expect(pruneRepoOrder(REPOS, ["detached-1", "detached-2"])).toEqual([]);
+    expect(pruneRepoOrder([], ["gamma", "alpha"])).toEqual(["gamma", "alpha"]);
+  });
+
+  it("reports hasCustomRepoOrder only when effective order differs from default registry order", () => {
+    expect(hasCustomRepoOrder(REPOS, [])).toBe(false);
+    expect(hasCustomRepoOrder(REPOS, ["alpha", "beta", "gamma"])).toBe(false);
+    expect(hasCustomRepoOrder(REPOS, ["alpha", "detached"])).toBe(false);
+    expect(hasCustomRepoOrder(REPOS, ["detached-1", "detached-2"])).toBe(false);
+    expect(hasCustomRepoOrder([REPOS[0]], ["alpha"])).toBe(false);
+    expect(hasCustomRepoOrder([], ["alpha"])).toBe(false);
+
+    expect(hasCustomRepoOrder(REPOS, ["beta", "alpha", "gamma"])).toBe(true);
+    expect(hasCustomRepoOrder(REPOS, ["gamma"])).toBe(true);
+    expect(hasCustomRepoOrder(REPOS, ["beta", "detached"])).toBe(true);
+  });
+});
+
+describe("reorderRepoIds and moveRepoInOrder", () => {
+  it("reorders indices safely and ignores out-of-bounds or no-op moves", () => {
+    expect(reorderRepoIds(["alpha", "beta", "gamma"], 0, 2)).toEqual(["beta", "gamma", "alpha"]);
+    expect(reorderRepoIds(["alpha", "beta", "gamma"], 2, 0)).toEqual(["gamma", "alpha", "beta"]);
+    expect(reorderRepoIds(["alpha", "beta", "gamma"], 1, 1)).toEqual(["alpha", "beta", "gamma"]);
+    expect(reorderRepoIds(["alpha", "beta", "gamma"], -1, 1)).toEqual(["alpha", "beta", "gamma"]);
+    expect(reorderRepoIds(["alpha", "beta", "gamma"], 1, 9)).toEqual(["alpha", "beta", "gamma"]);
+  });
+
+  it("moves repos up and down respecting bounds and existing saved order", () => {
+    expect(moveRepoInOrder(REPOS, [], "alpha", -1)).toEqual(["alpha", "beta", "gamma"]);
+    expect(moveRepoInOrder(REPOS, [], "gamma", 1)).toEqual(["alpha", "beta", "gamma"]);
+    expect(moveRepoInOrder(REPOS, [], "alpha", 1)).toEqual(["beta", "alpha", "gamma"]);
+    expect(moveRepoInOrder(REPOS, ["gamma", "detached"], "beta", -1)).toEqual([
+      "gamma",
+      "beta",
+      "alpha",
+    ]);
+    expect(moveRepoInOrder(REPOS, [], "unknown", 1)).toEqual(["alpha", "beta", "gamma"]);
+  });
+});
+
+describe("drag-and-drop placement helpers", () => {
+  const FOUR = ["alpha", "beta", "gamma", "delta"];
+
+  it("resolves drop position above or below vertical midpoint", () => {
+    const rect = { top: 100, height: 80 };
+    expect(resolveDropPosition(100, rect)).toBe("before");
+    expect(resolveDropPosition(139, rect)).toBe("before");
+    expect(resolveDropPosition(140, rect)).toBe("after");
+    expect(resolveDropPosition(180, rect)).toBe("after");
+  });
+
+  it("computes exact target placement without off-by-one shifts", () => {
+    expect(placeRepoRelative(FOUR, "alpha", "beta", "before")).toEqual(FOUR);
+    expect(placeRepoRelative(FOUR, "alpha", "beta", "after")).toEqual([
+      "beta",
+      "alpha",
+      "gamma",
+      "delta",
+    ]);
+    expect(placeRepoRelative(FOUR, "alpha", "gamma", "before")).toEqual([
+      "beta",
+      "alpha",
+      "gamma",
+      "delta",
+    ]);
+    expect(placeRepoRelative(FOUR, "alpha", "delta", "after")).toEqual([
+      "beta",
+      "gamma",
+      "delta",
+      "alpha",
+    ]);
+    expect(placeRepoRelative(FOUR, "delta", "alpha", "before")).toEqual([
+      "delta",
+      "alpha",
+      "beta",
+      "gamma",
+    ]);
+    expect(placeRepoRelative(FOUR, "delta", "gamma", "after")).toEqual(FOUR);
+    expect(placeRepoRelative(FOUR, "beta", "delta", "before")).toEqual([
+      "alpha",
+      "gamma",
+      "beta",
+      "delta",
+    ]);
+    expect(placeRepoRelative(FOUR, "gamma", "alpha", "after")).toEqual([
+      "alpha",
+      "gamma",
+      "beta",
+      "delta",
+    ]);
+  });
+
+  it("detects effective drops vs adjacent/self no-ops", () => {
+    expect(isEffectiveRepoDrop(FOUR, "alpha", "alpha", "before")).toBe(false);
+    expect(isEffectiveRepoDrop(FOUR, "alpha", "beta", "before")).toBe(false);
+    expect(isEffectiveRepoDrop(FOUR, "delta", "gamma", "after")).toBe(false);
+    expect(isEffectiveRepoDrop(FOUR, "missing", "beta", "after")).toBe(false);
+
+    expect(isEffectiveRepoDrop(FOUR, "alpha", "beta", "after")).toBe(true);
+    expect(isEffectiveRepoDrop(FOUR, "alpha", "gamma", "before")).toBe(true);
+    expect(isEffectiveRepoDrop(FOUR, "delta", "alpha", "before")).toBe(true);
   });
 });
 
@@ -154,6 +272,10 @@ describe("localStorage persistence", () => {
     expect(storage.getItem(REPO_ORDER_STORAGE_KEY)).toBe('["beta","alpha"]');
     expect(loadRepoOrder()).toEqual(["beta", "alpha"]);
 
+    clearRepoOrder();
+    expect(storage.getItem(REPO_ORDER_STORAGE_KEY)).toBeNull();
+    expect(loadRepoOrder()).toEqual([]);
+
     expect(saveRepoMru(["gamma", "all", "gamma"])).toEqual(["gamma", "all"]);
     expect(storage.getItem(REPO_MRU_STORAGE_KEY)).toBe('["gamma","all"]');
     expect(loadRepoMru()).toEqual(["gamma", "all"]);
@@ -181,6 +303,7 @@ describe("localStorage persistence", () => {
     delete (globalThis as Record<string, unknown>).localStorage;
     expect(loadRepoOrder()).toEqual([]);
     expect(saveRepoOrder(["alpha"])).toEqual(["alpha"]);
+    expect(() => clearRepoOrder()).not.toThrow();
     expect(loadRepoMru()).toEqual([]);
     expect(saveRepoMru(["all"])).toEqual(["all"]);
   });
