@@ -52,6 +52,7 @@ import { RepoBadge, RepoMonogram } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
 import { SwatchPicker, type SwatchOption } from "../primitives/SwatchPicker";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { getRepoSyncState, shortOid } from "../shell/SyncIndicator";
 
 export interface SettingsViewProps {
@@ -59,6 +60,8 @@ export interface SettingsViewProps {
   store: StoreSnapshot;
   appearance: AppearanceState;
   overlayResetKey: number;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateAppearance: (patch: Partial<PersistedAppearance>) => void;
   onNavigate: (route: NavigableRoute, options?: { replace?: boolean }) => void;
   onToggleSidebar: (anchor?: HTMLElement | null) => void;
@@ -181,6 +184,8 @@ export function SettingsView({
   store,
   appearance,
   overlayResetKey,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateAppearance,
   onNavigate,
   onToggleSidebar,
@@ -615,6 +620,9 @@ export function SettingsView({
             </button>
           </Tooltip>
           <h1 className="vh-title">Settings</h1>
+        </div>
+        <div className="vh-right">
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

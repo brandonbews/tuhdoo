@@ -27,10 +27,13 @@ import { RepoBadge } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
 import { EpicsGridSkeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 
 export interface EpicsViewProps {
   route: EpicsRoute;
   store: StoreSnapshot;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateRoute: (next: EpicsRoute, options?: { replace?: boolean }) => void;
   onNavigate: (route: NavigableRoute) => void;
   onToggleSidebar: (anchor?: HTMLElement | null) => void;
@@ -63,6 +66,8 @@ function epicExcerptSource(description: string): string {
 export function EpicsView({
   route,
   store,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateRoute,
   onNavigate,
   onToggleSidebar,
@@ -257,6 +262,7 @@ export function EpicsView({
               <span className="btn-label-keep">New epic</span>
             </Button>
           )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

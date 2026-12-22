@@ -14,6 +14,7 @@ export interface TooltipProps {
   label: string;
   shortcut?: string;
   placement?: "top" | "bottom";
+  className?: string;
   children: ReactNode;
 }
 
@@ -21,6 +22,7 @@ export function Tooltip({
   label,
   shortcut,
   placement = "top",
+  className,
   children,
 }: TooltipProps) {
   const [visible, setVisible] = useState(false);
@@ -96,7 +98,7 @@ export function Tooltip({
   return (
     <span
       ref={wrapRef}
-      className="tooltip-wrap"
+      className={className ? `tooltip-wrap ${className}` : "tooltip-wrap"}
       aria-describedby={visible ? tipId : undefined}
       onMouseEnter={show}
       onMouseLeave={hide}

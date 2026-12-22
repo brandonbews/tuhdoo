@@ -15,7 +15,6 @@ const BASE_APPEARANCE: AppearanceState = {
 
 function renderSidebar(overrides?: {
   collapsed?: boolean;
-  shortcutsOpen?: boolean;
   isTablet?: boolean;
   drawerOpen?: boolean;
 }) {
@@ -39,8 +38,6 @@ function renderSidebar(overrides?: {
       onSelectScope={() => {}}
       onOpenSync={() => {}}
       onOpenAppearance={() => {}}
-      onOpenShortcuts={() => {}}
-      shortcutsOpen={overrides?.shortcutsOpen ?? false}
       onOpenAttachRepo={() => {}}
       onRetryConnect={() => {}}
       onToggleCollapse={() => {}}
@@ -48,41 +45,30 @@ function renderSidebar(overrides?: {
   );
 }
 
-describe("Sidebar desktop shortcuts trigger", () => {
-  it("renders a keyboard shortcuts icon button in the footer utility bar beside theme and collapse controls", () => {
+describe("Sidebar footer utility bar", () => {
+  it("renders Appearance, Settings, and Collapse controls without a duplicate shortcuts trigger", () => {
     const html = renderSidebar();
 
     const appearanceIdx = html.indexOf('aria-label="Appearance"');
-    const shortcutsIdx = html.indexOf('aria-label="Keyboard shortcuts"');
     const settingsIdx = html.indexOf('aria-label="Settings"');
     const collapseIdx = html.indexOf('aria-label="Collapse sidebar"');
 
     expect(appearanceIdx).toBeGreaterThan(-1);
-    expect(shortcutsIdx).toBeGreaterThan(appearanceIdx);
-    expect(settingsIdx).toBeGreaterThan(shortcutsIdx);
+    expect(settingsIdx).toBeGreaterThan(appearanceIdx);
     expect(collapseIdx).toBeGreaterThan(settingsIdx);
-    expect(html).toContain('aria-label="Keyboard shortcuts"');
-    expect(html).toContain('aria-haspopup="dialog"');
-    expect(html).toContain('aria-expanded="false"');
-  });
-
-  it("marks the shortcuts button active and expanded while ShortcutsModal is open", () => {
-    const html = renderSidebar({ shortcutsOpen: true });
-
-    expect(html).toMatch(
-      /class="icon-btn active"[^>]*aria-label="Keyboard shortcuts"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="true"/,
-    );
+    expect(html).not.toContain('aria-label="Keyboard shortcuts"');
   });
 
   it("marks the sidebar inert when collapsed", () => {
     const html = renderSidebar({ collapsed: true });
     expect(html).toMatch(/<aside[^>]*inert=""/);
+    expect(html).not.toContain('aria-label="Keyboard shortcuts"');
   });
 
-  it("handles tablet drawer open and closed states cleanly", () => {
+  it("handles tablet drawer open and closed states cleanly without duplicating shortcuts", () => {
     const openHtml = renderSidebar({ isTablet: true, drawerOpen: true });
     expect(openHtml).not.toMatch(/<aside[^>]*inert=/);
-    expect(openHtml).toContain('aria-label="Keyboard shortcuts"');
+    expect(openHtml).not.toContain('aria-label="Keyboard shortcuts"');
 
     const closedHtml = renderSidebar({ isTablet: true, drawerOpen: false });
     expect(closedHtml).toMatch(/<aside[^>]*inert=""/);

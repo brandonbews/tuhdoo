@@ -56,6 +56,7 @@ import { RepoBadge } from "../primitives/RepoBadge";
 import { Skeleton } from "../primitives/Skeleton";
 import { SwatchPicker } from "../primitives/SwatchPicker";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { TaskList } from "../tasks/TaskList";
 import { LiveTimer } from "../tasks/TaskRow";
 
@@ -72,6 +73,8 @@ export interface EpicDetailViewProps {
   selectedIds: ReadonlySet<string>;
   mobileSelectMode: boolean;
   overlayResetKey: number;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   controllerRef: MutableRefObject<EpicDetailController | null>;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
@@ -126,6 +129,8 @@ export function EpicDetailView({
   selectedIds,
   mobileSelectMode,
   overlayResetKey,
+  shortcutsOpen,
+  onToggleShortcuts,
   controllerRef,
   onVisualOrderChange,
   onActiveTaskIdsChange,
@@ -642,6 +647,9 @@ export function EpicDetailView({
               <span>Epics</span>
             </a>
           </div>
+          <div className="vh-right">
+            <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
+          </div>
         </header>
         <div className="view-scroll">
           <EmptyState
@@ -669,10 +677,23 @@ export function EpicDetailView({
       <div className="active-view-root">
         <header className="view-header">
           <div className="vh-left">
+            <Tooltip label="Expand sidebar" shortcut="[" placement="bottom">
+              <button
+                type="button"
+                className="icon-btn sidebar-open-btn"
+                aria-label="Open navigation"
+                onClick={(e) => onToggleSidebar(e.currentTarget)}
+              >
+                <SidebarIcon size={14} />
+              </button>
+            </Tooltip>
             <a className="btn btn-sm btn-ghost" href={epicsBackHref} onClick={handleBackClick}>
               <ChevronIcon dir="left" size={12} />
               <span>Epics</span>
             </a>
+          </div>
+          <div className="vh-right">
+            <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
           </div>
         </header>
         <div className="view-scroll">
@@ -832,6 +853,8 @@ export function EpicDetailView({
               {epic.priority === null ? "No priority" : PRIORITY_LABELS[epic.priority]}
             </span>
           </button>
+
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

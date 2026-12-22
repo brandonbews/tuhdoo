@@ -30,6 +30,7 @@ import { RepoBadge } from "../primitives/RepoBadge";
 import { SegmentedControl } from "../primitives/SegmentedControl";
 import { InboxStackSkeleton, SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { TaskList } from "../tasks/TaskList";
 
 export interface InboxViewProps {
@@ -40,6 +41,8 @@ export interface InboxViewProps {
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
   mobileSelectMode: boolean;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateRoute: (next: InboxRoute, options?: { replace?: boolean }) => void;
   onUpdateUiPrefs: (patch: Partial<UiPrefs>) => void;
   onVisualOrderChange: (ids: string[]) => void;
@@ -88,6 +91,8 @@ export function InboxView({
   openTaskId,
   selectedIds,
   mobileSelectMode,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateRoute,
   onUpdateUiPrefs,
   onVisualOrderChange,
@@ -294,6 +299,7 @@ export function InboxView({
               </Button>
             </Tooltip>
           )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 
