@@ -11,6 +11,7 @@ import { EmptyState } from "../primitives/EmptyState";
 import { CheckIcon, CloseIcon, SearchIcon, SidebarIcon } from "../primitives/Icons";
 import { SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { TaskList } from "../tasks/TaskList";
 
 export interface DoneViewProps {
@@ -21,6 +22,8 @@ export interface DoneViewProps {
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
   mobileSelectMode: boolean;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateRoute: (next: DoneRoute, options?: { replace?: boolean }) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
@@ -47,6 +50,8 @@ export function DoneView({
   openTaskId,
   selectedIds,
   mobileSelectMode,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateRoute,
   onVisualOrderChange,
   onActiveTaskIdsChange,
@@ -289,8 +294,8 @@ export function DoneView({
             )}
           </div>
         </div>
-        {allClosedIds.length > 0 && (
-          <div className="vh-right">
+        <div className="vh-right">
+          {allClosedIds.length > 0 && (
             <button
               type="button"
               className="btn btn-sm btn-secondary mobile-only-select"
@@ -299,8 +304,9 @@ export function DoneView({
             >
               {mobileSelectMode ? "Done" : "Select"}
             </button>
-          </div>
-        )}
+          )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
+        </div>
       </header>
 
       {!store.loaded && store.tasks.length === 0 ? (

@@ -20,6 +20,7 @@ import { LabelChip } from "../primitives/LabelChip";
 import { RepoBadge } from "../primitives/RepoBadge";
 import { NowViewSkeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { LiveTimer } from "../tasks/TaskRow";
 
 export interface NowViewProps {
@@ -27,6 +28,8 @@ export interface NowViewProps {
   store: StoreSnapshot;
   focusedTaskId: string | null;
   openTaskId: string | null;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onVisualOrderChange: (ids: string[]) => void;
   onToggleSidebar: (anchor?: HTMLElement | null) => void;
   onOpenCapture: () => void;
@@ -59,6 +62,8 @@ export function NowView({
   store,
   focusedTaskId,
   openTaskId,
+  shortcutsOpen,
+  onToggleShortcuts,
   onVisualOrderChange,
   onToggleSidebar,
   onOpenCapture,
@@ -267,6 +272,7 @@ export function NowView({
               </Button>
             </Tooltip>
           )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

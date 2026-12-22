@@ -17,6 +17,7 @@ import {
 } from "../primitives/Icons";
 import { SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { TaskList } from "../tasks/TaskList";
 
 export interface HoldViewProps {
@@ -27,6 +28,8 @@ export interface HoldViewProps {
   openTaskId: string | null;
   selectedIds: ReadonlySet<string>;
   mobileSelectMode: boolean;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateRoute: (next: HoldRoute, options?: { replace?: boolean }) => void;
   onVisualOrderChange: (ids: string[]) => void;
   onActiveTaskIdsChange: (ids: string[]) => void;
@@ -57,6 +60,8 @@ export function HoldView({
   openTaskId,
   selectedIds,
   mobileSelectMode,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateRoute,
   onVisualOrderChange,
   onActiveTaskIdsChange,
@@ -325,6 +330,7 @@ export function HoldView({
               </Button>
             </Tooltip>
           )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

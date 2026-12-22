@@ -34,6 +34,7 @@ import {
 import { SegmentedControl } from "../primitives/SegmentedControl";
 import { BoardSkeleton, SkeletonList } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { FilterBar, FilterBarControls, type ActiveFilters } from "../tasks/FilterBar";
 import { TaskBoard } from "../tasks/TaskBoard";
 import { TaskList } from "../tasks/TaskList";
@@ -47,6 +48,8 @@ export interface ActiveViewProps {
   selectedIds: ReadonlySet<string>;
   mobileSelectMode: boolean;
   overlayResetKey: number;
+  shortcutsOpen: boolean;
+  onToggleShortcuts: () => void;
   onUpdateRoute: (next: ActiveRoute, options?: { replace?: boolean }) => void;
   onUpdateUiPrefs: (patch: Partial<UiPrefs>) => void;
   onVisualOrderChange: (ids: string[]) => void;
@@ -77,6 +80,8 @@ export function ActiveView({
   selectedIds,
   mobileSelectMode,
   overlayResetKey,
+  shortcutsOpen,
+  onToggleShortcuts,
   onUpdateRoute,
   onUpdateUiPrefs,
   onVisualOrderChange,
@@ -506,6 +511,7 @@ export function ActiveView({
               </Button>
             </Tooltip>
           )}
+          <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
         </div>
       </header>
 

@@ -852,6 +852,37 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
+.vh-right:empty {
+  display: none;
+}
+
+.header-shortcuts-wrap {
+  flex-shrink: 0;
+}
+
+.view-header .header-shortcuts-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-subtle);
+  color: var(--fg-secondary);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.view-header .header-shortcuts-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--fg-primary);
+}
+
+.view-header .header-shortcuts-btn.active {
+  background: var(--bg-active);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
 .vh-title {
   margin: 0;
   font-family: var(--font-display);

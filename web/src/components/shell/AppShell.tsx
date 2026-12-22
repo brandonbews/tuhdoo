@@ -125,6 +125,7 @@ import { NowView } from "../views/NowView";
 import { SettingsView } from "../views/SettingsView";
 import { MobileHeader } from "./MobileHeader";
 import { MobileTabBar } from "./MobileTabBar";
+import { ShortcutsTrigger } from "./ShortcutsTrigger";
 import { Sidebar } from "./Sidebar";
 
 const ALL_STATUSES: readonly TaskStatus[] = [
@@ -1775,6 +1776,11 @@ export function AppShell({
     setShortcutsOpen(false);
   }, []);
 
+  const toggleShortcuts = useCallback(() => {
+    clearChord();
+    setShortcutsOpen((cur) => !cur);
+  }, [clearChord]);
+
   const offline = store.sseStatus === "disconnected" && !store.authRequired;
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
@@ -2133,11 +2139,6 @@ export function AppShell({
               setSyncAnchor(null);
               setAppearanceAnchor((cur) => (cur ? null : anchor));
             }}
-            onOpenShortcuts={() => {
-              if (isTablet) setTabletDrawerOpen(false);
-              setShortcutsOpen(true);
-            }}
-            shortcutsOpen={shortcutsOpen}
             onOpenAttachRepo={() => {
               if (isTablet) setTabletDrawerOpen(false);
               setAttachOpen(true);
@@ -2198,6 +2199,8 @@ export function AppShell({
                 onAddTaskNote={onAddTaskNote}
                 onPostAndMarkReady={handlePostAndMarkReady}
                 onPushErrorToast={onPushErrorToast}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
               />
             ) : !isFirstRunEmpty && mainViewRoute.kind === "now" ? (
               <NowView
@@ -2205,6 +2208,8 @@ export function AppShell({
                 store={store}
                 focusedTaskId={focusedTaskId}
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onVisualOrderChange={setVisualTaskIds}
                 onToggleSidebar={toggleSidebar}
                 onOpenCapture={() => setCaptureOpen(true)}
@@ -2225,6 +2230,8 @@ export function AppShell({
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
                 mobileSelectMode={mobileSelectMode}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateRoute={handleUpdateInboxRoute}
                 onUpdateUiPrefs={updateUiPrefs}
                 onVisualOrderChange={setVisualTaskIds}
@@ -2253,6 +2260,8 @@ export function AppShell({
                 selectedIds={selectedIds}
                 mobileSelectMode={mobileSelectMode}
                 overlayResetKey={overlayResetKey}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateRoute={handleUpdateViewRoute}
                 onUpdateUiPrefs={updateUiPrefs}
                 onVisualOrderChange={setVisualTaskIds}
@@ -2275,6 +2284,8 @@ export function AppShell({
               <EpicsView
                 route={mainViewRoute}
                 store={store}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateRoute={handleUpdateViewRoute}
                 onNavigate={(target) => void navigateGuarded(target)}
                 onToggleSidebar={toggleSidebar}
@@ -2290,6 +2301,8 @@ export function AppShell({
                 selectedIds={selectedIds}
                 mobileSelectMode={mobileSelectMode}
                 overlayResetKey={overlayResetKey}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 controllerRef={epicDetailControllerRef}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
@@ -2316,6 +2329,8 @@ export function AppShell({
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
                 mobileSelectMode={mobileSelectMode}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateRoute={handleUpdateViewRoute}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
@@ -2342,6 +2357,8 @@ export function AppShell({
                 openTaskId={isSplitTask ? (openTask?.id ?? null) : null}
                 selectedIds={selectedIds}
                 mobileSelectMode={mobileSelectMode}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateRoute={handleUpdateViewRoute}
                 onVisualOrderChange={setVisualTaskIds}
                 onActiveTaskIdsChange={setActiveTaskIds}
@@ -2361,6 +2378,8 @@ export function AppShell({
                 store={store}
                 appearance={appearance}
                 overlayResetKey={overlayResetKey}
+                shortcutsOpen={shortcutsOpen}
+                onToggleShortcuts={toggleShortcuts}
                 onUpdateAppearance={onUpdateAppearance}
                 onNavigate={(target, opts) => void navigateGuarded(target, opts)}
                 onToggleSidebar={toggleSidebar}
@@ -2444,6 +2463,7 @@ export function AppShell({
                         )}
                       </>
                     )}
+                    <ShortcutsTrigger open={shortcutsOpen} onToggle={toggleShortcuts} />
                   </div>
                 </header>
 

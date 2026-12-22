@@ -68,6 +68,8 @@ function renderSettings(storeOverrides: Partial<StoreSnapshot>) {
       store={makeStore(storeOverrides)}
       appearance={BASE_APPEARANCE}
       overlayResetKey={0}
+      shortcutsOpen={false}
+      onToggleShortcuts={() => {}}
       onUpdateAppearance={() => {}}
       onNavigate={() => {}}
       onToggleSidebar={() => {}}

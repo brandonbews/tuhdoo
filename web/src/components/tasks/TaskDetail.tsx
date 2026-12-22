@@ -53,6 +53,7 @@ import { LabelChip } from "../primitives/LabelChip";
 import { RepoBadge } from "../primitives/RepoBadge";
 import { Skeleton } from "../primitives/Skeleton";
 import { Tooltip } from "../primitives/Tooltip";
+import { ShortcutsTrigger } from "../shell/ShortcutsTrigger";
 import { LiveTimer } from "./TaskRow";
 
 export interface FocusComposerRequest {
@@ -113,6 +114,8 @@ export interface TaskDetailProps {
     onNotePosted: () => void,
   ) => Promise<boolean>;
   onPushErrorToast: (message: string, subtext?: string) => void;
+  shortcutsOpen?: boolean;
+  onToggleShortcuts?: () => void;
 }
 
 export function TaskDetail({
@@ -144,6 +147,8 @@ export function TaskDetail({
   onAddTaskNote,
   onPostAndMarkReady,
   onPushErrorToast,
+  shortcutsOpen = false,
+  onToggleShortcuts,
 }: TaskDetailProps) {
   const isPhone = useIsPhone();
   const [titleField, setTitleField] = useState<EditableFieldState>(() =>
@@ -518,6 +523,9 @@ export function TaskDetail({
           </div>
           {!isPhone && (
             <div className="detail-nav-group">
+              {mode === "full" && onToggleShortcuts && (
+                <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
+              )}
               <Tooltip label="Close" shortcut="Esc" placement="bottom">
                 <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
                   <CloseIcon size={14} />
@@ -572,6 +580,9 @@ export function TaskDetail({
           </div>
           {!isPhone && (
             <div className="detail-nav-group">
+              {mode === "full" && onToggleShortcuts && (
+                <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
+              )}
               <Tooltip label="Close" shortcut="Esc" placement="bottom">
                 <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
                   <CloseIcon size={14} />
@@ -824,6 +835,9 @@ export function TaskDetail({
                 <ExpandIcon size={14} />
               </button>
             </Tooltip>
+            {mode === "full" && onToggleShortcuts && (
+              <ShortcutsTrigger open={shortcutsOpen} onToggle={onToggleShortcuts} />
+            )}
             <Tooltip label="Close" shortcut="Esc" placement="bottom">
               <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
                 <CloseIcon size={14} />
