@@ -6680,10 +6680,28 @@ button.kpi-pill.is-warn:hover {
   overflow-wrap: anywhere;
 }
 
+.repo-card-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--fg-muted);
+}
+
+.repo-card-full-name {
+  display: block;
+  max-width: 100%;
+  color: var(--fg-subtle);
+}
+
 .repo-card-path {
   display: block;
   font-size: var(--text-xs);
   color: var(--fg-muted);
+  min-width: 0;
   max-width: 100%;
 }
 

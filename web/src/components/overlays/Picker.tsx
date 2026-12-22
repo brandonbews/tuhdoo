@@ -139,6 +139,7 @@ export function useDialogFocus(options: {
 export interface PickerOption {
   value: string;
   label: string;
+  title?: string;
   keywords?: string;
   icon?: ReactNode;
   meta?: ReactNode;
@@ -381,6 +382,7 @@ export function Picker({
             tabIndex={-1}
             aria-selected={selected}
             disabled={opt.disabled}
+            title={opt.title}
             className={[
               isPhone ? "sheet-row" : "picker-item",
               active ? "is-active" : "",

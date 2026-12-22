@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MouseEvent } from "react";
 import { PACKS, type AppearanceState } from "../../lib/appearance";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import { formatRoute, type AppRoute, type NavigableRoute } from "../../lib/router";
 import type { EpicView, RepoView, TaskView } from "../../types";
 import { useDialogFocus } from "../overlays/Picker";
@@ -120,8 +121,15 @@ export function Sidebar({
   const activeEpics = scopedEpics.filter((e) => e.status === "active");
 
   const packSpec = PACKS.find((p) => p.id === appearance.pack) ?? PACKS[0];
-  const appearanceLabel =
-    appearance.repoTint === "adaptive" && currentRepo?.color ? currentRepo.name : packSpec.name;
+  const currentRepoDisplayName = currentRepo ? formatRepoDisplayName(currentRepo, repos) : null;
+  const isAdaptiveRepoLabel = appearance.repoTint === "adaptive" && Boolean(currentRepo?.color);
+  const appearanceLabel = isAdaptiveRepoLabel
+    ? (currentRepoDisplayName ?? currentRepo!.name)
+    : packSpec.name;
+  const appearanceTitle =
+    isAdaptiveRepoLabel && currentRepo && currentRepoDisplayName !== currentRepo.name
+      ? currentRepo.name
+      : undefined;
 
   const explicitRepo =
     "repo" in route &&
@@ -352,6 +360,7 @@ export function Sidebar({
             className="appearance-trigger"
             aria-haspopup="dialog"
             aria-label="Appearance"
+            title={appearanceTitle}
             onClick={(e) => onOpenAppearance(e.currentTarget)}
           >
             <span className="swatch-dot" aria-hidden="true" />

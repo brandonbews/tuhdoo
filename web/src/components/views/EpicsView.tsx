@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { renderMarkdown } from "../../lib/markdown";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import {
   formatRoute,
   type EpicsRoute,
@@ -148,6 +149,9 @@ export function EpicsView({
 
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
+  const currentRepoDisplayName = currentRepo
+    ? formatRepoDisplayName(currentRepo, store.repos)
+    : null;
   const hasFilters = statusFilter !== "all" || activeQuery.length > 0;
 
   const handleOpenEpic = (ep: EpicView) => (e: MouseEvent<HTMLAnchorElement>) => {
@@ -182,7 +186,14 @@ export function EpicsView({
                   ·
                 </span>
                 {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
-                <span className="truncate">{currentRepo.name}</span>
+                <span
+                  className="truncate"
+                  title={
+                    currentRepoDisplayName !== currentRepo.name ? currentRepo.name : undefined
+                  }
+                >
+                  {currentRepoDisplayName}
+                </span>
               </span>
             ) : (
               <span className="vh-sub">· All repos</span>

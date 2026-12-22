@@ -17,6 +17,7 @@ import {
   type AppearanceState,
   type PersistedAppearance,
 } from "../../lib/appearance";
+import { buildRepoDisplayNameMap } from "../../lib/repoName";
 import { formatRoute, type NavigableRoute } from "../../lib/router";
 import type { EpicView, RepoView, TaskView } from "../../types";
 import {
@@ -74,6 +75,7 @@ interface PaletteItem {
   id: string;
   group: string;
   label: string;
+  title?: string;
   icon?: ReactNode;
   meta?: ReactNode;
   kbd?: string;
@@ -106,6 +108,7 @@ export interface RepoSwitchPaletteEntry {
   id: string;
   scope: string;
   label: string;
+  title?: string;
   prefix: string;
   color: string | null;
   selected: boolean;
@@ -118,17 +121,20 @@ export function buildRepoSwitchEntries(
   query: string,
 ): RepoSwitchPaletteEntry[] {
   if (repos.length === 0) return [];
+  const displayNames = buildRepoDisplayNameMap(repos);
   const q = query.trim().toLowerCase();
   const entries: RepoSwitchPaletteEntry[] = [];
 
   for (const repo of repos) {
-    const label = `Switch to ${repo.name}`;
-    const keywords = `switch repository repo ${repo.name} ${repo.prefix}`.toLowerCase();
+    const displayName = displayNames.get(repo.id) ?? repo.name;
+    const label = `Switch to ${displayName}`;
+    const keywords = `switch repository repo ${displayName} ${repo.name} ${repo.prefix}`.toLowerCase();
     if (!q || label.toLowerCase().includes(q) || keywords.includes(q)) {
       entries.push({
         id: `repo-${repo.id}`,
         scope: repo.id,
         label,
+        ...(displayName !== repo.name ? { title: repo.name } : {}),
         prefix: repo.prefix,
         color: repo.color,
         selected: scope === repo.id,
@@ -499,6 +505,7 @@ export function CommandPalette({
         id: entry.id,
         group: "Repositories",
         label: entry.label,
+        title: entry.title,
         selected: entry.selected,
         icon: <RepoMonogram prefix={entry.prefix} color={entry.color} small />,
         meta: entry.selected ? (
@@ -975,6 +982,7 @@ export function CommandPaletteContent({
                     tabIndex={-1}
                     aria-selected={active}
                     aria-current={item.selected ? "true" : undefined}
+                    title={item.title}
                     className={`palette-item${active ? " is-active" : ""}`}
                     onMouseEnter={() => onHoverIndex(index)}
                     onClick={(e) => item.run(e.metaKey || e.ctrlKey)}

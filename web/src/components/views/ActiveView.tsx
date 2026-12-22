@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isAbortError } from "../../lib/api";
+import { formatRepoDisplayName } from "../../lib/repoName";
 import type { ActiveRoute, NavigableRoute } from "../../lib/router";
 import type { StoreSnapshot } from "../../lib/store";
 import {
@@ -390,6 +391,9 @@ export function ActiveView({
 
   const currentRepo =
     store.scope === "all" ? null : store.repos.find((r) => r.id === store.scope) ?? null;
+  const currentRepoDisplayName = currentRepo
+    ? formatRepoDisplayName(currentRepo, store.repos)
+    : null;
   const showRepoMonogram = store.scope === "all";
 
   const layoutOptions = useMemo(
@@ -433,7 +437,14 @@ export function ActiveView({
                   ·
                 </span>
                 {currentRepo.color && <span className="repo-dot" aria-hidden="true" />}
-                <span className="truncate">{currentRepo.name}</span>
+                <span
+                  className="truncate"
+                  title={
+                    currentRepoDisplayName !== currentRepo.name ? currentRepo.name : undefined
+                  }
+                >
+                  {currentRepoDisplayName}
+                </span>
               </span>
             ) : (
               <span className="vh-sub">· All repos</span>

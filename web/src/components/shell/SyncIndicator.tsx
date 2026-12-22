@@ -1,3 +1,4 @@
+import { formatRepoDisplayName } from "../../lib/repoName";
 import { formatRelativeTime, useSecondTick } from "../../lib/time";
 import type { RepoView } from "../../types";
 import { ChevronIcon } from "../primitives/Icons";
@@ -61,6 +62,7 @@ export function SyncIndicator({
 
   const scopeRepos = scope === "all" ? repos : repos.filter((r) => r.id === scope);
   const singleRepo = scope !== "all" && scopeRepos.length === 1 ? scopeRepos[0] : null;
+  const singleRepoDisplayName = singleRepo ? formatRepoDisplayName(singleRepo, repos) : null;
   const scopeIds = new Set(scopeRepos.map((r) => r.id));
 
   const failingHere = scopeRepos.filter((r) => getRepoSyncState(r) === "failing");
@@ -76,7 +78,7 @@ export function SyncIndicator({
         <span className="sync-err-dot" aria-hidden="true" />
         <span className="sync-meta truncate">
           {singleRepo
-            ? `Sync failing · ${singleRepo.name}`
+            ? `Sync failing · ${singleRepoDisplayName}`
             : `${failingHere.length} of ${scopeRepos.length} repos failing`}
         </span>
       </>
@@ -135,6 +137,11 @@ export function SyncIndicator({
         type="button"
         className={`sync-trigger${failingHere.length > 0 ? " is-error" : ""}`}
         aria-haspopup="dialog"
+        title={
+          failingHere.length > 0 && singleRepo && singleRepoDisplayName !== singleRepo.name
+            ? `Sync failing · ${singleRepo.name}`
+            : undefined
+        }
         onClick={(e) => onOpenSync(e.currentTarget)}
       >
         {statusContent}

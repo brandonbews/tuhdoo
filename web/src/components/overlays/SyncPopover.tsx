@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { buildRepoDisplayNameMap } from "../../lib/repoName";
 import { formatRelativeTime, useSecondTick } from "../../lib/time";
 import type { RepoView } from "../../types";
 import { Button } from "../primitives/Button";
@@ -32,6 +33,7 @@ export function SyncPopover({
   const titleId = useId();
   const [copiedRepoId, setCopiedRepoId] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 12, left: 12 });
+  const repoDisplayNames = useMemo(() => buildRepoDisplayNameMap(repos), [repos]);
 
   useLayoutEffect(() => {
     if (!anchor || isPhone || !popoverRef.current) return;
@@ -122,6 +124,7 @@ export function SyncPopover({
         sortedRepos.map((repo) => {
           const state = getRepoSyncState(repo);
           const syncing = Boolean(syncingRepoIds[repo.id]);
+          const displayName = repoDisplayNames.get(repo.id) ?? repo.name;
           const dotClass =
             state === "failing"
               ? "sync-err-dot"
@@ -135,7 +138,12 @@ export function SyncPopover({
             >
               <div className="sync-repo-head">
                 <span className={dotClass} aria-hidden="true" />
-                <strong className="sync-repo-name truncate">{repo.name}</strong>
+                <strong
+                  className="sync-repo-name truncate"
+                  title={displayName !== repo.name ? repo.name : undefined}
+                >
+                  {displayName}
+                </strong>
                 {repo.sync.head_oid && (
                   <span className="sync-repo-oid">{shortOid(repo.sync.head_oid)}</span>
                 )}

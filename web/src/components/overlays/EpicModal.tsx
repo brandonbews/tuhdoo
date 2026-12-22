@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { REPO_SWATCHES } from "../../lib/appearance";
+import { buildRepoDisplayNameMap } from "../../lib/repoName";
 import {
   EPIC_STATUSES,
   EPIC_STATUS_LABELS,
@@ -167,20 +168,29 @@ export function EpicModal({
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open, childOverlayOpen, onClose]);
 
+  const repoDisplayNames = useMemo(() => buildRepoDisplayNameMap(repos), [repos]);
+
   const currentRepo = useMemo(
     () => repos.find((r) => r.id === repoId) ?? null,
     [repos, repoId],
   );
+  const currentRepoDisplayName = currentRepo
+    ? (repoDisplayNames.get(currentRepo.id) ?? currentRepo.name)
+    : null;
 
   const repoOptions: PickerOption[] = useMemo(
     () =>
-      repos.map((r) => ({
-        value: r.id,
-        label: r.name,
-        keywords: r.prefix,
-        icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
-      })),
-    [repos],
+      repos.map((r) => {
+        const displayName = repoDisplayNames.get(r.id) ?? r.name;
+        return {
+          value: r.id,
+          label: displayName,
+          title: displayName !== r.name ? r.name : undefined,
+          keywords: `${r.name} ${r.prefix}`,
+          icon: <RepoMonogram prefix={r.prefix} color={r.color} small />,
+        };
+      }),
+    [repos, repoDisplayNames],
   );
 
   const statusOptions: PickerOption[] = useMemo(
@@ -249,14 +259,21 @@ export function EpicModal({
                 className={`prop-pill sm${currentRepo ? "" : " is-required"}`}
                 aria-haspopup="listbox"
                 aria-label={
-                  currentRepo ? `Repository: ${currentRepo.name}` : "Repository: choose one"
+                  currentRepoDisplayName
+                    ? `Repository: ${currentRepoDisplayName}`
+                    : "Repository: choose one"
+                }
+                title={
+                  currentRepo && currentRepoDisplayName !== currentRepo.name
+                    ? currentRepo.name
+                    : undefined
                 }
                 onClick={(e) => openSubPicker("repo", e.currentTarget)}
               >
                 {currentRepo ? (
                   <>
                     <RepoMonogram prefix={currentRepo.prefix} color={currentRepo.color} small />
-                    <span>{currentRepo.name}</span>
+                    <span>{currentRepoDisplayName}</span>
                   </>
                 ) : (
                   <>

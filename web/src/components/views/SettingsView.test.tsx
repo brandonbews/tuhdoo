@@ -194,3 +194,38 @@ describe("SettingsView drag-and-drop and keyboard focus helpers", () => {
     expect(resolveMoveFocusDirection(1, 2, 3)).toBe("up");
   });
 });
+
+describe("SettingsView bare repo display names", () => {
+  it("shows bare heading with full owner/repo in card metadata when shortened, and falls back on collision", () => {
+    const repos = [
+      makeRepo("tuh", "brandonbews/tuhdoo", "TUH"),
+      makeRepo("api1", "brandonbews/API", "AP1"),
+      makeRepo("api2", "acme/api", "AP2"),
+    ];
+
+    const html = renderSettings({ repos });
+
+    // Non-colliding prefixed repo shows bare heading and retains full owner/repo in metadata row
+    expect(html).toContain(
+      '<strong class="repo-card-name" title="brandonbews/tuhdoo">tuhdoo</strong>',
+    );
+    expect(html).toContain(
+      '<span class="mono repo-card-full-name truncate" title="brandonbews/tuhdoo">brandonbews/tuhdoo</span>',
+    );
+    expect(html).toContain('aria-label="Move tuhdoo up"');
+    expect(html).toContain('aria-label="Manage labels for repository: tuhdoo"');
+    expect(html).toContain('placeholder="New label in tuhdoo…"');
+
+    // Colliding repos fall back to full owner/repo headings without duplicating full name in metadata
+    expect(html).toContain('<strong class="repo-card-name">brandonbews/API</strong>');
+    expect(html).toContain('<strong class="repo-card-name">acme/api</strong>');
+    expect(html).not.toContain(
+      '<span class="mono repo-card-full-name truncate" title="brandonbews/API">',
+    );
+    expect(html).not.toContain(
+      '<span class="mono repo-card-full-name truncate" title="acme/api">',
+    );
+    expect(html).toContain('aria-label="Move brandonbews/API up"');
+    expect(html).toContain('aria-label="Move acme/api down"');
+  });
+});
